@@ -62,6 +62,7 @@ public:
 
 	virtual void Update();		// 1F（1/60秒）進める
 	void Draw();				// スキンメッシュを描く
+	void DrawShadow();			// 影用：深度だけを描く（ShadowMap::BeginCaster〜EndCaster の間で呼ぶ）
 
 	Matrix4x4 World() const;	// 拡大 → 向き → 位置 の行列（描画・当たり判定で共通）
 	const CAnimationMeshBlender* Mesh() const { return m_mesh.get(); }

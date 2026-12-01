@@ -360,6 +360,11 @@ void FightScene::drawMainToolsUI()
 			ImGui::Separator();
 
 
+			ImGui::Checkbox("キャラの影##Shadow", &m_shadowEnable);
+			ImGui::SliderFloat("影の濃さ##Shadow darkness", &m_shadow.darkness, 0.0f, 1.0f, "%.2f");
+			ImGui::SliderFloat("影のずれ補正##Shadow bias", &m_shadow.bias, 0.0f, 0.02f, "%.4f");
+			ImGui::Separator();
+
 			ImGui::Checkbox("当たり判定を表示##Show hitbox", &m_showHitbox);
 			ImGui::SliderFloat("線の濃さ##Hitbox alpha", &m_hitboxAlpha, 0.05f, 1.0f, "%.2f");
 			ImGui::TextDisabled("緑＝やられ判定　青＝押し合い判定　（まだ判定は行っていません）");
@@ -504,6 +509,19 @@ void FightScene::draw(uint64_t deltatime)
 		}
 	}
 
+	// 影：ライトの方向から見た2人の深度を先に撮っておく。
+	// view/proj をライトのものに変えるので、メインのカメラの Draw() より前に行う
+	if (m_shadowEnable)
+	{
+		const Vector3 focus  = (m_p1.pos + m_p2.pos) * 0.5f;
+		const float   extent = std::max(900.0f, (m_p1.pos - m_p2.pos).Length() + 600.0f);	// 2人が収まる広さ
+		const LIGHT   light  = Renderer::GetLight();
+		m_shadow.BeginCaster(focus, Vector3(light.Direction.x, light.Direction.y, light.Direction.z), extent);
+		if (m_meshid  == "X Bot.fbx") m_p1.DrawShadow();
+		if (m_meshid2 == "X Bot.fbx") m_p2.DrawShadow();
+		m_shadow.EndCaster();
+	}
+
 	// メインパス。DOF が ON ならオフスクリーンに描いてから、ぼかして画面へ出す
 	m_camera.Draw();
 	m_dof.BeginScene();
@@ -585,6 +603,13 @@ void FightScene::drawSceneGeometry()
 		Renderer::DisableCulling(true);		// カリングON（通常）に戻す
 	}
 
+	// 床にキャラの影を重ねる（床と同じ 2000×2000 の範囲。キャラより後に描くので、キャラの後ろでは隠れる）
+	if (m_shadowEnable)
+	{
+		m_shadow.DrawGroundShadow(Vector3(0.0f, 0.0f, 0.0f), -100.0f, 2000.0f);
+		ShaderManager::Get<CShader>("Shader3D")->SetGPU();
+	}
+
 	// 奥の壁。板ポリはもともと縦向き（XY平面）なので回転なしで立つ。
 	// 中心の高さを「地面 + 高さの半分」にして、下端を地面にぴったり付ける
 	if (m_wall) {
@@ -628,6 +653,9 @@ void FightScene::init()
 
 	//被写界深度
 	m_dof.Init((UINT)Application::GetWidth(), (UINT)Application::GetHeight());
+
+	// 影（シャドウマップ 2048×2048）
+	m_shadow.Init(2048);
 
 
 	// ローカル軸表示用線分の初期化

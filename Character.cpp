@@ -94,6 +94,19 @@ void Character::Draw()
 	m_mesh->Draw();
 }
 
+void Character::DrawShadow()
+{
+	if (!IsReady()) return;
+
+	Matrix4x4 w = World();
+	Renderer::SetWorldMatrix(&w);
+	ShaderManager::Get<CShader>("Skin3D")->SetGPU();
+	Renderer::GetDeviceContext()->PSSetShader(nullptr, nullptr, 0);	// 色は塗らず、深度だけを書く
+	m_bones.Update();
+	m_bones.SetGPU();
+	m_mesh->Draw();
+}
+
 void Character::Control(const InputBuffer& in)
 {
 	switch (m_state)

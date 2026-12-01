@@ -240,6 +240,9 @@
     <ClInclude Include="scene\CameraWorkEditor.h">
       <Filter>ヘッダー ファイル</Filter>
     </ClInclude>
+    <ClInclude Include="scene\ShadowMap.h">
+      <Filter>ヘッダー ファイル</Filter>
+    </ClInclude>
     <ClInclude Include="scene\FightingCamera.h">
       <Filter>ヘッダー ファイル</Filter>
     </ClInclude>
@@ -423,6 +426,9 @@
       <Filter>ソース ファイル</Filter>
     </ClCompile>
     <ClCompile Include="scene\CameraWorkEditor.cpp">
+      <Filter>ソース ファイル</Filter>
+    </ClCompile>
+    <ClCompile Include="scene\ShadowMap.cpp">
       <Filter>ソース ファイル</Filter>
     </ClCompile>
     <ClCompile Include="scene\FightingCamera.cpp">

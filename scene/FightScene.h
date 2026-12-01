@@ -19,6 +19,7 @@
 #include "SplineCamera.h"
 #include "FightingCamera.h"
 #include "DepthOfField.h"
+#include "ShadowMap.h"
 #include "../MotionLibrary.h"
 #include "../InputBuffer.h"
 #include "../Character.h"
@@ -63,6 +64,8 @@ private:
 	SplineCamera   m_splineCam;						// 曲線カメラ（再生専用）
 	FightingCamera m_fightCam;						// 格ゲー基本カメラ
 	DepthOfField   m_dof;							//被写界深度（ポストエフェクト）
+	ShadowMap      m_shadow;						// キャラの影（シャドウマップ）
+	bool           m_shadowEnable = true;
 
 
 	// 手動フリー操作（メイン画面）

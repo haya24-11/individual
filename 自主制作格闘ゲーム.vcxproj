@@ -163,6 +163,7 @@
     <ClInclude Include="scene\FreeFlyCamera.h" />
     <ClInclude Include="scene\SplineCamera.h" />
     <ClInclude Include="scene\CameraWorkEditor.h" />
+    <ClInclude Include="scene\ShadowMap.h" />
     <ClInclude Include="scene\FightingCamera.h" />
     <ClInclude Include="system\AimOrientation.h">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
@@ -246,6 +247,7 @@
     <ClCompile Include="scene\FreeFlyCamera.cpp" />
     <ClCompile Include="scene\SplineCamera.cpp" />
     <ClCompile Include="scene\CameraWorkEditor.cpp" />
+    <ClCompile Include="scene\ShadowMap.cpp" />
     <ClCompile Include="scene\FightingCamera.cpp" />
     <ClCompile Include="system\AssimpPerse.cpp" />
     <ClCompile Include="system\BoneCombMatrix.cpp" />
@@ -290,6 +292,18 @@
     <ClCompile Include="system\utility.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <FxCompile Include="shader\shadowCommon.hlsl">
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
+    </FxCompile>
+    <FxCompile Include="shader\shadowReceivePS.hlsl">
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
+    </FxCompile>
+    <FxCompile Include="shader\shadowReceiveVS.hlsl">
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
+    </FxCompile>
     <FxCompile Include="shader\common.hlsl">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
