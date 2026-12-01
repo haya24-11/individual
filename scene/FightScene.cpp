@@ -1,4 +1,4 @@
-﻿#include    <memory>
+#include    <memory>
 #include	<string>
 #include	<array>
 #include	<vector>
@@ -26,6 +26,8 @@
 #include	"Hurtbox.h"
 
 namespace {
+
+	const KeyBinding kP1Keys{ DIK_W, DIK_S, DIK_A, DIK_D, DIK_J };	// 上・下・左・右・攻撃
 
 	struct Load3DInfo {
 		std::string filename;
@@ -257,7 +259,7 @@ void FightScene::debugModelSelect(const char* title, int& selectedIndex, std::st
 void FightScene::drawMainToolsUI()
 {
 	ImGui::SetNextWindowSize(ImVec2(520, 720), ImGuiCond_FirstUseEver);
-	ImGui::Begin("カメラワーク ツール###Main Tools");
+	ImGui::Begin("対戦 ツール###Main Tools");
 
 	// ツールのウィンドウが画面からはみ出さないようにする。
 	// 前回の位置（imgui.ini）が画面の端や外だと、タイトルバーが少し見えるだけで
@@ -295,7 +297,7 @@ void FightScene::drawMainToolsUI()
 		}
 	}
 
-	// モーション編集シーンへ。切り替えは次のフレームの頭で行われる
+	// モーション編集シーンへ（技・カメラワークの編集はすべてそちらで行う）。切り替えは次のフレームの頭で行われる
 	if (ImGui::Button("モーション編集へ →##to motion")) SceneManager::RequestScene("MotionScene");
 
 	if (ImGui::BeginTabBar("##MainTabs"))
@@ -318,7 +320,11 @@ void FightScene::drawMainToolsUI()
 
 			ImGui::Separator();
 			ImGui::Checkbox("手動フリーカメラ（メイン画面）##Manual free-fly", &m_manualCam);
-			ImGui::Checkbox("デバッグビュー（フリーカメラ画面）##Debug view", &m_debugViewOpen);
+
+			if (ImGui::CollapsingHeader("カメラワーク再生##CameraWork Play", ImGuiTreeNodeFlags_DefaultOpen))
+			{
+				drawCameraWorkPlayUI();
+			}
 
 			if (ImGui::CollapsingHeader("対戦カメラのパラメータ##Fighting Params",
 				ImGuiTreeNodeFlags_DefaultOpen))
@@ -334,31 +340,6 @@ void FightScene::drawMainToolsUI()
 			ImGui::EndTabItem();
 		}
 
-		// ---------------- スプライン ----------------
-		if (ImGui::BeginTabItem("スプライン##Spline"))
-		{
-			if (ImGui::CollapsingHeader("再生設定##Playback", ImGuiTreeNodeFlags_DefaultOpen))
-				m_splineCam.DrawPlaybackUI();
-
-			if (ImGui::CollapsingHeader("曲線エディター##CurveEditor", ImGuiTreeNodeFlags_DefaultOpen))
-				m_splineCam.DrawCurveEditorUI();
-
-			if (ImGui::CollapsingHeader("速度##Speed", ImGuiTreeNodeFlags_DefaultOpen))
-				m_splineCam.DrawSpeedUI();
-
-			if (ImGui::CollapsingHeader("ロール（ダッチアングル）##Roll"))
-				m_splineCam.DrawRollUI();
-
-			ImGui::EndTabItem();
-		}
-
-		// ---------------- ライブラリ ----------------
-		if (ImGui::BeginTabItem("ライブラリ##Library"))
-		{
-			drawLibraryUI();
-			ImGui::EndTabItem();
-		}
-
 		// ---------------- モデル ----------------
 		if (ImGui::BeginTabItem("モデル##Model"))
 		{
@@ -371,6 +352,14 @@ void FightScene::drawMainToolsUI()
 		// ---------------- デバッグ ----------------
 		if (ImGui::BeginTabItem("デバッグ##Debug"))
 		{
+			ImGui::Text("P1 入力: 方向 %d  攻撃 %s",
+				m_p1Input.Dir(m_p1.Facing()),
+				(m_p1Input.At().buttons& BtnAttack) ? "押" : "-");
+			ImGui::Text("66: %s   44: %s", m_dbgStepFwd > 0 ? "成立" : "-", m_dbgStepBack > 0 ? "成立" : "-");
+			ImGui::Text("P1 状態: %s", Character::StateName(m_p1.State()));
+			ImGui::Separator();
+
+
 			ImGui::Checkbox("当たり判定を表示##Show hitbox", &m_showHitbox);
 			ImGui::SliderFloat("線の濃さ##Hitbox alpha", &m_hitboxAlpha, 0.05f, 1.0f, "%.2f");
 			ImGui::TextDisabled("緑＝やられ判定　青＝押し合い判定　（まだ判定は行っていません）");
@@ -394,6 +383,7 @@ void FightScene::drawMainToolsUI()
 				}
 			}
 			ImGui::Separator();
+			ImGui::Checkbox("原点の座標軸を表示##Show axes", &m_showAxes);
 			debugRubikCubeLocalRotation();
 			ImGui::EndTabItem();
 		}
@@ -433,206 +423,11 @@ void FightScene::debugRubikCubeLocalRotation()
 	ImGui::SliderFloat("Z軸拡大率##Z scale", &scale.z, 0.5f, 20.0f);
 
 	m_ScaleMtx = Matrix4x4::CreateScale(scale);
-
-	// Player1 専用スケール（Player2には影響しない）
-	ImGui::SliderFloat("プレイヤー1の拡大率##P1 scale", &m_p1Scale, 1.0f, 30.0f);
 }
 
 FightScene::FightScene()
 {
 
-}
-
-// マウス位置からワールド空間のレイ（始点・方向）を計算する
-bool FightScene::computeMouseRay(Vector3& outOrigin, Vector3& outDir) const
-{
-	float w = (float)Application::GetWidth();
-	float h = (float)Application::GetHeight();
-
-	CDirectInput& in = CDirectInput::GetInstance();
-	int mx = in.GetMousePosX();
-	int my = in.GetMousePosY();
-
-	float ndcX =  (2.0f * mx / w) - 1.0f;
-	float ndcY = 1.0f - (2.0f * my / h);
-
-	Matrix4x4 vp = m_camera.GetViewMatrix() * m_camera.GetProjMatrix();
-	Matrix4x4 invVP = vp.Invert();
-
-	Vector3 nearP = Vector3::Transform(Vector3(ndcX, ndcY, 0.0f), invVP);
-	Vector3 farP  = Vector3::Transform(Vector3(ndcX, ndcY, 1.0f), invVP);
-
-	outOrigin = nearP;
-	outDir = farP - nearP;
-	outDir.Normalize();
-	return true;
-}
-
-// 選択対象の実体（Vector3*）を返す
-Vector3* FightScene::getPickTarget(PickKind kind, int index)
-{
-	if (kind == PickKind::ControlPoint)
-	{
-		if (index >= 0 && index < m_splineCam.PointCount()) return &m_splineCam.Points()[index];
-		return nullptr;
-	}
-	if (kind == PickKind::Lookat)
-	{
-		return &m_splineCam.Lookat();
-	}
-	return nullptr;
-}
-
-// 制御点・注視点のクリック選択とドラッグ移動を処理する
-void FightScene::updateGizmoPicking()
-{
-	namespace Collision = GM31::GE::Collision;	// system/C3DShape.h の Segment クラスと名前が衝突するため別名で修飾
-
-	if (ImGui::GetIO().WantCaptureMouse) return;
-
-	CDirectInput& in = CDirectInput::GetInstance();
-
-	Vector3 rayOrigin, rayDir;
-	computeMouseRay(rayOrigin, rayDir);
-
-	// --- ドラッグ中：軸上でマウスレイに最も近い点へ移動 ---
-	if (m_dragAxis != GizmoAxis::None)
-	{
-		if (!in.GetMouseLButtonCheck())
-		{
-			m_dragAxis = GizmoAxis::None;
-			return;
-		}
-
-		Vector3* target = getPickTarget(m_selectedKind, m_selectedIndex);
-		if (!target)
-		{
-			m_dragAxis = GizmoAxis::None;
-			return;
-		}
-
-		Vector3 axisDir =
-			(m_dragAxis == GizmoAxis::X) ? Vector3(1, 0, 0) :
-			(m_dragAxis == GizmoAxis::Y) ? Vector3(0, 1, 0) :
-											Vector3(0, 0, 1);
-
-		Collision::Line rayLine{ rayOrigin, rayDir };
-		Collision::Line axisLine{ *target, axisDir };
-
-		float s, t;
-		Vector3 p1, p2;
-		Collision::ClosestDistanceBetweenLines(rayLine, axisLine, s, t, p1, p2);
-
-		*target = p2;
-		return;
-	}
-
-	// --- クリックした瞬間だけ判定 ---
-	if (!in.GetMouseLButtonTrigger()) return;
-
-	// 1. 選択中の点があれば、まずギズモの軸に当たっているか判定
-	if (m_selectedKind != PickKind::None)
-	{
-		Vector3* target = getPickTarget(m_selectedKind, m_selectedIndex);
-		if (target)
-		{
-			const float axisLen = m_gizmoShaftLen + m_gizmoHeadLen;
-
-			struct AxisDef { GizmoAxis axis; Vector3 dir; };
-			AxisDef axes[3] = {
-				{ GizmoAxis::X, Vector3(1, 0, 0) },
-				{ GizmoAxis::Y, Vector3(0, 1, 0) },
-				{ GizmoAxis::Z, Vector3(0, 0, 1) },
-			};
-
-			GizmoAxis best = GizmoAxis::None;
-			float bestDist = m_gizmoPickThresh;
-
-			for (auto& a : axes)
-			{
-				Collision::Line rayLine{ rayOrigin, rayDir };
-				Collision::Line axisLine{ *target, a.dir };
-
-				float s, t;
-				Vector3 p1, p2;
-				float dist = Collision::ClosestDistanceBetweenLines(rayLine, axisLine, s, t, p1, p2);
-
-				if (t >= 0.0f && t <= axisLen && dist < bestDist)
-				{
-					bestDist = dist;
-					best = a.axis;
-				}
-			}
-
-			if (best != GizmoAxis::None)
-			{
-				m_dragAxis = best;
-				return;	// ドラッグ開始。選択は維持
-			}
-		}
-	}
-
-	// 2. 軸に当たらなければ、全対象球への当たり判定で選択
-	Vector3 rayEnd = rayOrigin + rayDir * 20000.0f;
-	Collision::Segment raySeg{ rayOrigin, rayEnd };
-
-	PickKind bestKind  = PickKind::None;
-	int      bestIndex = -1;
-	float    bestT     = 2.0f;	// t∈[0,1]の外側を初期値に
-
-	std::vector<Vector3>& points = m_splineCam.Points();
-	for (int i = 0; i < (int)points.size(); ++i)
-	{
-		Vector3 hit; float t;
-		float dist = Collision::calcPointLineDist(points[i], raySeg, hit, t);
-		if (dist <= 12.0f && t >= 0.0f && t <= 1.0f && t < bestT)
-		{
-			bestT = t;
-			bestKind = PickKind::ControlPoint;
-			bestIndex = i;
-		}
-	}
-	{
-		Vector3 hit; float t;
-		float dist = Collision::calcPointLineDist(m_splineCam.Lookat(), raySeg, hit, t);
-		if (dist <= 15.0f && t >= 0.0f && t <= 1.0f && t < bestT)
-		{
-			bestT = t;
-			bestKind = PickKind::Lookat;
-			bestIndex = -1;
-		}
-	}
-
-	m_selectedKind = bestKind;
-	m_selectedIndex = bestIndex;
-}
-
-// 選択中の点に X(赤)/Y(緑)/Z(青) の矢印ギズモを描画するz
-void FightScene::drawGizmo()
-{
-	if (m_selectedKind == PickKind::None) return;
-
-	Vector3* target = getPickTarget(m_selectedKind, m_selectedIndex);
-	if (!target) return;
-
-	Vector3 origin = *target;
-
-	struct AxisDef { Matrix4x4 rot; Color col; };
-	AxisDef axes[3] = {
-		{ Matrix4x4::CreateRotationZ(-PI / 2.0f), Color(1, 0, 0, 1) },	// X軸：赤
-		{ Matrix4x4::Identity,                    Color(0, 1, 0, 1) },	// Y軸：緑
-		{ Matrix4x4::CreateRotationX(PI / 2.0f),  Color(0, 0, 1, 1) },	// Z軸：青
-	};
-
-	for (auto& a : axes)
-	{
-		Matrix4x4 base = a.rot * Matrix4x4::CreateTranslation(origin);
-
-		if (m_gizmoShaft) m_gizmoShaft->Draw(base, a.col);
-
-		Matrix4x4 headOffset = Matrix4x4::CreateTranslation(0, m_gizmoShaftLen, 0);
-		if (m_gizmoHead) m_gizmoHead->Draw(headOffset * base, a.col);
-	}
 }
 
 void FightScene::update(uint64_t deltatime)
@@ -642,76 +437,21 @@ void FightScene::update(uint64_t deltatime)
 
 	CDirectInput& in = CDirectInput::GetInstance();
 
-	// 制御点・注視点のギズモ操作（スプラインカメラの再生状態に関わらず動作させる）
-	updateGizmoPicking();
+	// --- Player1 の入力を 1F 分ためる（段階2：表示で確かめるだけ） ---
+	// 手動カメラ中と、ImGui に文字を打っている間は「入力なし」にする
+	const bool blockInput = m_manualCam || ImGui::GetIO().WantTextInput;
+	m_p1Input.Push(blockInput ? InputFrame{} : ReadKeyboard(kP1Keys));
 
-	// --- Player1 アッパーカットモーション（J キーで再生開始、終了で構えに戻る） ---
-	if (in.CheckKeyBufferTrigger(DIK_J) && m_p1Loop)
-	{
-		playMotion(m_p1AttackName, false);
-	}
-	if (m_p1AnimMesh&&m_p1Current)
-	{
-		m_p1AnimFrame += m_animFps * m_p1SpeedScale * dt;
-		const float last = (float)m_p1FrameEnd;
-		if (m_p1AnimFrame >= last)
-		{
-			if (m_p1Loop)
-			{
-				m_p1AnimFrame = (float)m_p1FrameBegin;	//範囲の先頭へ戻す
-				m_p1RootValid = false;					//折り返しの巨大な差分を無視する
-			}
-			else if (!playMotion(m_p1IdleName, true))				//技が終わったら構えへ
-			{
-				m_p1AnimFrame = last;
-				m_p1Loop = true;	// 構えに戻れなくても入力を受け付け続ける
-			}
-		}
-		int frame = (int)m_p1AnimFrame;
+	const int p1Facing = m_p1.Facing();
+	m_dbgStepFwd  = m_p1Input.DoubleTap(6, p1Facing) ? 30 : std::max(m_dbgStepFwd - 1, 0);
+	m_dbgStepBack = m_p1Input.DoubleTap(4, p1Facing) ? 30 : std::max(m_dbgStepBack - 1, 0);
 
-		// ルートモーションを位置へ反映する。見た目はその場再生のまま、キャラだけが動く
-		// 構えは腰が前後にわずかに揺れるだけなので移動させない（カメラが揺れる原因になる）
-		if (m_p1ApplyRootMotion && m_p1CurrentName != m_p1IdleName)
-		{
-			float rx = 0.0f, rz = 0.0f;
-			if (m_p1AnimMesh->GetRootXZ(frame, rx, rz))
-			{
-				// 1フレームで進む量は走りでも約7。これを大きく超える差分は
-				// ループの折り返しやキー数の食い違いによるものなので捨てる
-				const float dx = rx - m_p1RootPrevX;
-				const float dz = rz - m_p1RootPrevZ;
-				const bool  sane = (fabsf(dx) < 50.0f && fabsf(dz) < 50.0f);
+	// --- Player1：入力から次の動きを決めて、1F 進める ---
+	m_p1.Control(m_p1Input);
+	m_p1.Update();
 
-				if (m_p1RootValid && sane)
-				{
-					// モデル空間の差分を、描画と同じスケール・向きでワールドへ移す
-					Vector3 local(dx * m_p1Scale, 0.0f, dz * m_p1Scale);
-					m_p1Pos += Vector3::TransformNormal(local, Matrix4x4::CreateRotationY(m_p1FaceY));
-				}
-				m_p1RootPrevX = rx;
-				m_p1RootPrevZ = rz;
-				m_p1RootValid = true;
-			}
-		}
-
-		m_p1AnimMesh->Update(m_p1BoneComb, frame);
-	}
-
-	// --- Player2 の構え（常にループ。P1 と同じ再生速度） ---
-	if (m_p2AnimMesh && m_p2Current)
-	{
-		m_p2AnimFrame += m_animFps * dt;
-		const float last = (float)std::max(m_p2CurrentFrames - 1, 0);
-		if (m_p2AnimFrame >= last) m_p2AnimFrame = 0.0f;
-
-		int frame = (int)m_p2AnimFrame;
-		m_p2AnimMesh->Update(m_p2BoneComb, frame);
-	}
-	// 姿勢を毎フレーム計算（非再生時はフレーム0の構えを維持）
-	if (m_p1AnimMesh)
-	{
-		int frame = (int)m_p1AnimFrame;
-	}
+	// --- Player2（構えをループ再生するだけ） ---
+	m_p2.Update();
 
 	// --- C キー: メインカメラを 基本 ⇔ スプライン でトグル ---
 	if (in.CheckKeyBufferTrigger(DIK_C))
@@ -735,6 +475,7 @@ void FightScene::update(uint64_t deltatime)
 		if (!m_prevManualCam)								// 手動ON開始時は現在姿勢を引き継ぐ
 			m_manualFly.AdoptFromLookAt(m_camera.GetPosition(), m_camera.GetLookat());
 		m_manualFly.Update(dt, m_camera);					// 手動フリー操作（WASD/右ドラッグ）
+		
 	}
 	else if (m_camMode == CamMode::Spline)
 	{
@@ -742,7 +483,7 @@ void FightScene::update(uint64_t deltatime)
 	}
 	else
 	{
-		m_fightCam.Update(dt, m_camera, m_p1Pos, m_p2Pos);	// 格ゲー基本カメラ
+		m_fightCam.Update(dt, m_camera, m_p1.pos, m_p2.pos);	// 格ゲー基本カメラ
 	}
 	m_prevManualCam = m_manualCam;
 }
@@ -755,7 +496,7 @@ void FightScene::draw(uint64_t deltatime)
 	{
 		const Vector3 eye = m_camera.GetPosition();
 		Vector3       fwd = m_camera.GetLookat() - eye;
-		const Vector3 target = (m_p1Pos + m_p2Pos) * 0.5f + Vector3(0.0f, 120.0f, 0.0f);
+		const Vector3 target = (m_p1.pos + m_p2.pos) * 0.5f + Vector3(0.0f, 120.0f, 0.0f);
 		if (fwd.LengthSquared() > 1e-6f)
 		{
 			fwd.Normalize();
@@ -768,82 +509,72 @@ void FightScene::draw(uint64_t deltatime)
 	m_dof.BeginScene();
 	drawSceneGeometry();
 	m_dof.EndScene();
-
-	// デバッグ第2ビュー（開いている時だけ free-fly 視点でオフスクリーンへ再描画）
-	if (m_debugViewOpen && m_dbgRTV) renderDebugView();
 }
 
-// シーンの3D描画本体（メイン／第2ビュー共通。view/projは呼び出し前に設定済み前提）
+// シーンの3D描画本体（view/projは呼び出し前に設定済み前提）
 void FightScene::drawSceneGeometry()
 {
-	// 3軸カラー
-	Color axiscol[3] = {
-		Color(1, 0, 0, 1), 
-		Color(0, 1, 0, 1),
-		Color(0, 1, 1, 1)
-	};
-
-	// 3本のworld軸を描画
-	for (int cnt = 0; cnt < m_segments.size(); cnt++)
+	// 原点の座標軸（デバッグタブの「ローカル軸回転」で確かめるときだけ出す）
+	if (m_showAxes)
 	{
-		Matrix4x4 worldmtx = Matrix4x4::Identity;
-		m_segments[cnt]->SetWidth(3);
-		m_segments[cnt]->Draw(worldmtx, Color(0,0,0,1));
+		// 3軸カラー
+		Color axiscol[3] = {
+			Color(1, 0, 0, 1),
+			Color(0, 1, 0, 1),
+			Color(0, 1, 1, 1)
+		};
+
+		// 3本のworld軸を描画
+		for (int cnt = 0; cnt < m_segments.size(); cnt++)
+		{
+			Matrix4x4 worldmtx = Matrix4x4::Identity;
+			m_segments[cnt]->SetWidth(3);
+			m_segments[cnt]->Draw(worldmtx, Color(0, 0, 0, 1));
+		}
+
+		// 3本のローカル軸を描画
+		for (int cnt = 0; cnt < m_segments.size(); cnt++)
+		{
+			m_segments[cnt]->SetWidth(3);
+			m_segments[cnt]->Draw(m_RotationMtx, axiscol[cnt]);
+		}
 	}
 
-	// 3本のローカル軸を描画
-	for (int cnt=0;cnt<m_segments.size();cnt++)
-	{
-		m_segments[cnt]->SetWidth(3);
-		m_segments[cnt]->Draw(m_RotationMtx, axiscol[cnt]);
-	}
+	// player1 を描画（左・相手を向く）。X Bot ならスキンメッシュ、それ以外は静的モデル
+	Matrix4x4 w1 = m_p1.World();
 
-	// player1 を描画（左・相手を向く）: suzu（静的PMX）。アッパーカットのアニメは一旦停止。
-	// PMXはMMDスケール（約20単位）なので m_p1Scale（既定9倍）で拡大して表示する。
-	Matrix4x4 w1 = Matrix4x4::CreateScale(m_p1Scale) * Matrix4x4::CreateRotationY(m_p1FaceY) * Matrix4x4::CreateTranslation(m_p1Pos);
-	Renderer::SetWorldMatrix(&w1);
-	
-	if (m_p1AnimMesh && m_p1Current && m_meshid == "X Bot.fbx")
+	if (m_p1.IsReady() && m_meshid == "X Bot.fbx")
 	{
-
-		ShaderManager::Get<CShader>("Skin3D")->SetGPU();
-		m_p1BoneComb.Update();
-		m_p1BoneComb.SetGPU();
-		m_p1AnimMesh->Draw();
+		m_p1.Draw();
 	}
 	else
 	{
+		// 静的モデル（X Bot 以外を選んだとき）は P2 と同じくデバッグの拡大率で描く
+		w1 = m_ScaleMtx * Matrix4x4::CreateRotationY(m_p1.faceY) * Matrix4x4::CreateTranslation(m_p1.pos);
+		Renderer::SetWorldMatrix(&w1);
 		ShaderManager::Get<CShader>("Shader3D")->SetGPU();
-		if (auto* r1 = MeshManager::getRenderer <CStaticMeshRenderer>(m_meshid)) r1->Draw();
+		if (auto* r1 = MeshManager::getRenderer<CStaticMeshRenderer>(m_meshid)) r1->Draw();
 	}
 	
+	Matrix4x4 w2 = m_p2.World();
 
-
-	// player2 を描画（右・相手を向く）: P1 と同じくスキンメッシュ／静的で分岐する
-	Matrix4x4 w2 = m_ScaleMtx * Matrix4x4::CreateRotationY(m_p2FaceY) * Matrix4x4::CreateTranslation(m_p2Pos);
-	Renderer::SetWorldMatrix(&w2);
-
-	if (m_p2AnimMesh && m_p2Current && m_meshid2 == "X Bot.fbx")
+	if (m_p2.IsReady() && m_meshid2 == "X Bot.fbx")
 	{
-		ShaderManager::Get<CShader>("Skin3D")->SetGPU();
-		m_p2BoneComb.Update();
-		m_p2BoneComb.SetGPU();
-		m_p2AnimMesh->Draw();
+		m_p2.Draw();
 	}
 	else
 	{
+		// 静的モデル（X Bot 以外を選んだとき）は従来どおりデバッグの拡大率で描く
+		w2 = m_ScaleMtx * Matrix4x4::CreateRotationY(m_p2.faceY) * Matrix4x4::CreateTranslation(m_p2.pos);
+		Renderer::SetWorldMatrix(&w2);
 		ShaderManager::Get<CShader>("Shader3D")->SetGPU();
 		if (auto* r2 = MeshManager::getRenderer<CStaticMeshRenderer>(m_meshid2)) r2->Draw();
 	}
 
+	
 	// この先の可視化は静的シェーダ前提なので戻しておく
 	ShaderManager::Get<CShader>("Shader3D")->SetGPU();
 
-	// スプライン経路・マーカーの可視化
-	m_splineCam.DrawVisualization();
-
-	// 選択中の制御点・注視点に軸ギズモ（矢印）を描画
-	drawGizmo();
 
 	// 板ポリ（草の地面）を描画（現在の3Dカメラのview/projを使用してワールド空間に配置）
 	// 1枚ポリゴンはどちらの面からでも見えるようカリングを無効化（両面描画）してから描く
@@ -875,75 +606,14 @@ void FightScene::drawSceneGeometry()
 		const Color green(0.1f, 1.0f, 0.1f, m_hitboxAlpha);	// やられ判定
 		const Color blue (0.2f, 0.4f, 1.0f, m_hitboxAlpha);	// 押し合い判定
 
-		drawHurtboxes(m_p1AnimMesh.get(), w1, m_p1Scale, green);
-		drawPushbox  (m_p1AnimMesh.get(), w1, m_p1Scale, blue);
-		drawHurtboxes(m_p2AnimMesh.get(), w2, 1.0f,      green);
-		drawPushbox  (m_p2AnimMesh.get(), w2, 1.0f,      blue);
+		drawHurtboxes(m_p1.Mesh(), w1, m_p1.scale, green);
+		drawPushbox  (m_p1.Mesh(), w1, m_p1.scale, blue);
+		drawHurtboxes(m_p2.Mesh(), w2, m_p2.scale, green);
+		drawPushbox  (m_p2.Mesh(), w2, m_p2.scale, blue);
 
 		Renderer::SetFillMode(D3D11_FILL_SOLID);		// 通常の塗りに戻す
 		Renderer::SetDepthEnable(true);					// 深度テストを戻す
 	}
-}
-
-// デバッグ第2ビュー用のオフスクリーンRT（カラー＋深度）を生成
-void FightScene::createDebugTarget()
-{
-	m_dbgW = (UINT)Application::GetWidth();	// フル解像度（アプリと同アスペクト・拡大に強い）
-	m_dbgH = (UINT)Application::GetHeight();
-	if (m_dbgW < 1 || m_dbgH < 1) return;
-
-	ID3D11Device* dev = Renderer::GetDevice();
-
-	// カラー（RT兼SRV）
-	D3D11_TEXTURE2D_DESC cd{};
-	cd.Width = m_dbgW; cd.Height = m_dbgH; cd.MipLevels = 1; cd.ArraySize = 1;
-	cd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; cd.SampleDesc.Count = 1;
-	cd.Usage = D3D11_USAGE_DEFAULT;
-	cd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-	if (FAILED(dev->CreateTexture2D(&cd, nullptr, m_dbgColorTex.GetAddressOf()))) return;
-	if (FAILED(dev->CreateRenderTargetView(m_dbgColorTex.Get(), nullptr, m_dbgRTV.GetAddressOf()))) return;
-	if (FAILED(dev->CreateShaderResourceView(m_dbgColorTex.Get(), nullptr, m_dbgSRV.GetAddressOf()))) return;
-
-	// 深度
-	D3D11_TEXTURE2D_DESC dd{};
-	dd.Width = m_dbgW; dd.Height = m_dbgH; dd.MipLevels = 1; dd.ArraySize = 1;
-	dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT; dd.SampleDesc.Count = 1;
-	dd.Usage = D3D11_USAGE_DEFAULT; dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-	if (FAILED(dev->CreateTexture2D(&dd, nullptr, m_dbgDepthTex.GetAddressOf()))) return;
-	if (FAILED(dev->CreateDepthStencilView(m_dbgDepthTex.Get(), nullptr, m_dbgDSV.GetAddressOf()))) return;
-}
-
-// free-fly 視点でシーンをオフスクリーンへ再描画する（第2パス）
-void FightScene::renderDebugView()
-{
-	ID3D11DeviceContext* ctx = Renderer::GetDeviceContext();
-
-	// 現在の RT／ビューポートを保存（OMGetRenderTargets は参照を返すので後で Release）
-	ID3D11RenderTargetView* sRTV = nullptr;
-	ID3D11DepthStencilView* sDSV = nullptr;
-	ctx->OMGetRenderTargets(1, &sRTV, &sDSV);
-	UINT nvp = 1; D3D11_VIEWPORT sVP{};
-	ctx->RSGetViewports(&nvp, &sVP);
-
-	// オフスクリーンへ切替＋クリア
-	ID3D11RenderTargetView* rtv = m_dbgRTV.Get();
-	ctx->OMSetRenderTargets(1, &rtv, m_dbgDSV.Get());
-	D3D11_VIEWPORT vp{};
-	vp.Width = (float)m_dbgW; vp.Height = (float)m_dbgH; vp.MaxDepth = 1.0f;
-	ctx->RSSetViewports(1, &vp);
-	const float clr[4] = { 0.10f, 0.10f, 0.12f, 1.0f };
-	ctx->ClearRenderTargetView(rtv, clr);
-	ctx->ClearDepthStencilView(m_dbgDSV.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
-
-	// free-fly 視点で再描画
-	m_debugCam.Draw();			// view/proj を設定（アスペクトは App w/h＝オフスクリーンと同一）
-	drawSceneGeometry();
-
-	// メイン RT／ビューポートを復元（戻さないと後段の ImGui 描画・present が壊れる）
-	ctx->OMSetRenderTargets(1, &sRTV, sDSV);
-	ctx->RSSetViewports(1, &sVP);
-	if (sRTV) sRTV->Release();
-	if (sDSV) sDSV->Release();
 }
 
 void FightScene::init()
@@ -955,16 +625,6 @@ void FightScene::init()
 	m_camera.SetPosition(Vector3(0, 0, -300));
 	m_camera.SetLookat(Vector3(0, 0, 0));
 	m_camera.SetUP(Vector3(0, 1, 0));
-
-	// フリーカメラの初期姿勢（デバッグ第2ビューの初期視点）
-	m_freeCam.AdoptFromLookAt(Vector3(0, 0, -300), Vector3(0, 0, 0));
-	m_debugCam.Init();
-	m_debugCam.SetPosition(Vector3(0, 0, -300));	// 初回フレーム描画用の初期姿勢
-	m_debugCam.SetLookat(Vector3(0, 0, 0));
-	m_debugCam.SetUP(Vector3(0, 1, 0));
-
-	// デバッグ第2ビュー用オフスクリーンRTを生成
-	createDebugTarget();
 
 	//被写界深度
 	m_dof.Init((UINT)Application::GetWidth(), (UINT)Application::GetHeight());
@@ -1001,25 +661,17 @@ void FightScene::init()
 	);
 	ShaderManager::Register<CShader>("Skin3D", std::move(skinShader));
 
-	// X Bot（スキン+ボーン）を読み込み
-	m_p1AnimMesh = std::make_unique<CAnimationMeshBlender>();
-	m_p1AnimMesh->Load("assets/motion/X Bot.fbx", "assets/motion/");
-	m_p1AnimMesh->SetLockRootXZ(true);	// 歩き・走りをその場で再生する（キャラが流れていかない）
+	// モーション一覧を取得（各 FBX の読み込みは使うときまで遅らせる）
+	m_motionLib.Scan("assets/motion");
 
-	// モーション一覧を取得して構えを再生（各 FBX の読み込みは選択時に遅延）
-	scanMotionFolder();
-	if (!playMotion(m_p1IdleName, true))
-		playMotion("Uppercut Jab", true);	// パックが無い環境でも何か動くように
+	// プレイヤー1
+	m_p1.pos   = Vector3(-150, -100, 0);	// 左側・地面 Y=-100
+	m_p1.faceY = -PI / 2.0f;				// 相手（+X方向）を向く
+	m_p1.Init(&m_motionLib, "assets/motion/X Bot.fbx", "assets/motion/");
 
-	// ボーン行列定数バッファ(b5)を生成
-	m_p1BoneComb.Create();
-
-	// プレイヤー2 も同じスキンメッシュを読み込み、構えをループ再生する
-	m_p2AnimMesh = std::make_unique<CAnimationMeshBlender>();
-	m_p2AnimMesh->Load("assets/motion/X Bot.fbx", "assets/motion/");
-	m_p2AnimMesh->SetLockRootXZ(true);
-	playMotionP2(m_p2IdleName);
-	m_p2BoneComb.Create();
+	m_p2.pos = Vector3(150, -100, 0);	// 右側・地面 Y=-100
+	m_p2.faceY = PI / 2.0f;				// 相手（-X方向）を向く
+	m_p2.Init(&m_motionLib, "assets/motion/X Bot.fbx", "assets/motion/");
 
 	// 板ポリ（床タイルの地面）を生成：大きめサイズ＋UVを繰り返してタイリング
 	const float tile = 10.0f;	// タイルを10×10回繰り返す
@@ -1036,7 +688,7 @@ void FightScene::init()
 	m_wall = std::make_unique<CSprite>(2000, 1000, "assets/texture/floortile.png", walluv);
 
 
-	// スプラインカメラ：既定の制御点・マーカーを生成
+	// スプラインカメラ（再生専用）：既定の制御点・マーカーを生成。テイクを読み込むと置き換わる
 	m_splineCam.Init();
 
 	// 全機能を1つのウィンドウにまとめて登録する（タブ＋折りたたみ）
@@ -1044,31 +696,6 @@ void FightScene::init()
 	DebugUI::RedistDebugFunction([this]() {
 		drawMainToolsUI();
 		}, this);
-
-	// デバッグ第2ビュー窓（free-fly視点のオフスクリーンをImGuiに表示）
-	DebugUI::RedistDebugFunction([this]() {
-		if (!m_debugViewOpen || !m_dbgSRV) return;
-		ImGui::SetNextWindowSize(ImVec2(720, 460), ImGuiCond_FirstUseEver);	// 初回の既定サイズ
-		ImGui::Begin("デバッグ・フリーカメラビュー###Debug Free-fly View");
-		ImGui::TextDisabled("フォーカス中: WASDで移動／右ドラッグで視点操作／Q・Eで上下移動／Shiftで3倍速");
-
-		// 映像をウィンドウのサイズに合わせて拡大（アスペクト維持で歪ませない）
-		ImVec2 avail = ImGui::GetContentRegionAvail();
-		if (avail.x < 1) avail.x = 1;
-		if (avail.y < 1) avail.y = 1;
-		float aspect = (m_dbgH > 0) ? (float)m_dbgW / (float)m_dbgH : 1.0f;
-		float w = avail.x, h = w / aspect;			// 幅基準、はみ出たら高さ基準に
-		if (h > avail.y) { h = avail.y; w = h * aspect; }
-		ImGui::Image((ImTextureID)(size_t)m_dbgSRV.Get(), ImVec2(w, h));
-		// この窓を操作中(フォーカス/ホバー)のときだけ free-fly を動かす＝窓にカメラが付く
-		bool active = ImGui::IsWindowFocused() || ImGui::IsWindowHovered();
-		m_freeCam.UpdateImGui(m_debugCam, active);
-		ImGui::End();
-		}, this);
-
-	// 軸ギズモ（矢印＝円柱の軸＋円錐の先端）
-	m_gizmoShaft = std::make_unique<Cylinder>(m_gizmoShaftRad, m_gizmoShaftLen);
-	m_gizmoHead  = std::make_unique<Cone>(m_gizmoHeadRad, m_gizmoHeadLen);
 
 	// 当たり判定の可視化用。サイズは描画のたびに設定するので初期値は仮
 	m_hitBox = std::make_unique<Box>(10.0f, 10.0f, 10.0f);
@@ -1079,71 +706,6 @@ void FightScene::init()
 void FightScene::dispose()
 {
 
-}
-
-void  FightScene::scanMotionFolder() 
-{
-	namespace fs = std::filesystem;
-	m_motionList.clear();
-
-	const fs::path root = "assets/motion";
-	if (!fs::exists(root))return;
-
-	for (const auto& e :fs::recursive_directory_iterator(root))
-	{
-		if (!e.is_regular_file() || e.path().extension() != ".fbx") continue;
-		std::string name = e.path().stem().string();
-		if (name == "X Bot") continue;
-		m_motionList.push_back({ name,e.path().generic_string() });
-	}
-	std::sort(m_motionList.begin(), m_motionList.end(), [](const MotionEntry& a, const MotionEntry& b) {return a.name < b.name; });
-
-}
-
-// 名前からモーションを取得。未ロードなら一覧のパスから読み込む
-aiAnimation* FightScene::ensureMotionLoaded(const std::string& name)
-{
-	if (!m_motions.Contains(name))
-	{
-		auto it = std::find_if(m_motionList.begin(), m_motionList.end(),
-			[&](const MotionEntry& m) { return m.name == name; });
-		if (it == m_motionList.end()) return nullptr;
-		if (!m_motions.LoadAnimation(it->path, name)) return nullptr;
-	}
-	return m_motions.GetAnimation(name);
-}
-
-// 総キー数（全チャンネルの最大キー数）→ 終了判定に使う
-int FightScene::countFrames(const aiAnimation* a)
-{
-	int n = 0;
-	for (unsigned int c = 0; c < a->mNumChannels; ++c)
-		n = std::max(n, (int)a->mChannels[c]->mNumRotationKeys);
-	return n;
-}
-
-// 先頭から再生を始める。loop=false なら終了後に構えへ戻る
-bool FightScene::playMotion(const std::string& name, bool loop,
-	int beginFrame, int endFrame, float speedScale)
-{
-	aiAnimation* a = ensureMotionLoaded(name);
-	if (!a || !m_p1AnimMesh) return false;
-
-	m_p1Current = a;
-	m_p1CurrentName = name;
-	m_p1CurrentFrames = countFrames(a);
-
-	// 再生範囲を決める（endFrame が負なら末尾まで）
-	const int last = std::max(m_p1CurrentFrames - 1, 0);
-	m_p1FrameBegin = std::clamp(beginFrame, 0, last);
-	m_p1FrameEnd   = (endFrame < 0) ? last : std::clamp(endFrame, m_p1FrameBegin, last);
-	m_p1SpeedScale = std::max(speedScale, 0.01f);
-
-	m_p1Loop = loop;
-	m_p1AnimFrame = (float)m_p1FrameBegin;
-	m_p1RootValid = false;	// モーションを切り替えた瞬間に飛ばないよう、差分を取り直す
-	m_p1AnimMesh->SetCurentAnimation(a);
-	return true;
 }
 
 // ボーン2点を囲む長方形を1つ描く。2D格闘ゲームと同じく、判定は戦う平面（XY）だけで考える。
@@ -1207,95 +769,67 @@ void FightScene::drawPushbox(const CAnimationMeshBlender* mesh,
 		half, base.z, col);
 }
 
-// プレイヤー2 のモーションを先頭から再生する（常にループ）
-bool FightScene::playMotionP2(const std::string& name)
-{
-	aiAnimation* a = ensureMotionLoaded(name);	// キャッシュは P1 と共有
-	if (!a || !m_p2AnimMesh) return false;
 
-	m_p2Current       = a;
-	m_p2CurrentFrames = countFrames(a);
-	m_p2AnimFrame     = 0.0f;
-	m_p2AnimMesh->SetCurentAnimation(a);
-	return true;
-}
 
 // 「モデル」タブ内：Player1 のモーション選択（Begin/End は呼ばない）
 void FightScene::drawMotionUI()
 {
 	ImGui::SeparatorText("プレイヤー1 モーション###P1 Motion");
 
-	if (m_motionList.empty())
+	const auto& list = m_motionLib.List();
+	if (list.empty())
 	{
 		ImGui::TextDisabled("assets/motion に FBX がありません");
 		return;
 	}
-	m_motionSelect = std::clamp(m_motionSelect, 0, (int)m_motionList.size() - 1);
+	m_motionSelect = std::clamp(m_motionSelect, 0, (int)list.size() - 1);
 
 	// 一覧から選ぶ（未ロードのものは印を付ける）
-	if (ImGui::BeginCombo("モーション##motion", m_motionList[m_motionSelect].name.c_str()))
+	if (ImGui::BeginCombo("モーション##motion", list[m_motionSelect].name.c_str()))
 	{
-		for (int i = 0; i < (int)m_motionList.size(); ++i)
+		for (int i = 0; i < (int)list.size(); ++i)
 		{
-			const bool loaded = m_motions.Contains(m_motionList[i].name);
-			std::string label = m_motionList[i].name + (loaded ? "" : "  (未読込)");
+			const bool loaded = m_motionLib.IsLoaded(list[i].name);
+			std::string label = list[i].name + (loaded ? "" : "  (未読込)");
 			if (ImGui::Selectable(label.c_str(), i == m_motionSelect)) m_motionSelect = i;
 			if (i == m_motionSelect) ImGui::SetItemDefaultFocus();
 		}
 		ImGui::EndCombo();
 	}
-	const std::string selName = m_motionList[m_motionSelect].name;
+	const std::string selName = list[m_motionSelect].name;
 
 	ImGui::Checkbox("ループ##motion loop", &m_motionSelectLoop);
 	ImGui::SameLine();
-	if (ImGui::Button("再生##play motion")) playMotion(selName, m_motionSelectLoop);
+	if (ImGui::Button("再生##play motion")) m_p1.Play(selName, m_motionSelectLoop);
 
 	// 選んだモーションを役割に割り当てる
-	if (ImGui::Button("構えに設定##set idle")) { m_p1IdleName = selName; playMotion(m_p1IdleName, true); }
+	if (ImGui::Button("構えに設定##set idle")) { m_p1.idleName = selName; m_p1.Play(selName, true); }
 	ImGui::SameLine();
-	if (ImGui::Button("技（J キー）に設定##set attack")) m_p1AttackName = selName;
-
-	// 歩行の確認用。ルート移動は止めてあるのでその場で足踏みする
-	ImGui::SeparatorText("歩行の確認###Walk check");
-	if (ImGui::Button("前進##walk fwd"))  playMotion("sword and shield walk", true);
+	if (ImGui::Button("技（攻撃ボタン）に設定##set attack")) m_p1.motions.attack = selName;
 	ImGui::SameLine();
-	if (ImGui::Button("後退##walk back")) playMotion("sword and shield walk (2)", true);
+	if (ImGui::Button("構えへ戻す##back to idle")) m_p1.Play(m_p1.idleName, true);
+
+	// 移動系のモーションを1回だけ再生する（ルートモーションで位置が進むか確かめる）
+	ImGui::SeparatorText("移動の確認###Move check");
+	if (ImGui::Button("前ステップ##step fwd"))      m_p1.Play("Forward Step", false);
 	ImGui::SameLine();
-	if (ImGui::Button("構えへ戻す##back to idle")) playMotion(m_p1IdleName, true);
-
-	// ステップ：歩行・走行のループサイクルの先頭だけを切り出して1回だけ再生する
-	// 再生範囲を狭めるほど歩幅が小さくなる
-	ImGui::SeparatorText("ステップ###Step");
-	if (ImGui::Button("前ステップ##step fwd"))
-		playMotion("sword and shield walk", false,
-			m_stepFwdRange[0], m_stepFwdRange[1], m_stepFwdSpeed);
+	if (ImGui::Button("バックステップ##step back")) m_p1.Play("Back Step", false);
+	if (ImGui::Button("垂直ジャンプ##jump v"))      m_p1.Play("Vertical Jump", false);
 	ImGui::SameLine();
-	if (ImGui::Button("バックステップ##step back"))
-		playMotion("sword and shield run (2)", false,
-			m_stepBackRange[0], m_stepBackRange[1], m_stepBackSpeed);
-
-	ImGui::DragInt2("前 範囲（歩幅）##step fwd range", m_stepFwdRange, 0.2f, 0, 65);
-	ImGui::SliderFloat("前 速度##step fwd speed", &m_stepFwdSpeed, 0.5f, 4.0f, "%.1f 倍");
-	ImGui::DragInt2("後 範囲（歩幅）##step back range", m_stepBackRange, 0.2f, 0, 32);
-	ImGui::SliderFloat("後 速度##step back speed", &m_stepBackSpeed, 0.5f, 4.0f, "%.1f 倍");
-
-	// ルートモーションによる移動（アニメの歩幅ぶんだけ実際に動く）
-	ImGui::SeparatorText("移動###Locomotion");
-	ImGui::Checkbox("アニメの歩幅で移動する##apply root motion", &m_p1ApplyRootMotion);
+	if (ImGui::Button("前ジャンプ##jump f"))        m_p1.Play("Forward Jump", false);
 	ImGui::SameLine();
-	if (ImGui::Button("位置を戻す##reset pos")) { m_p1Pos = Vector3(-150, -100, 0); m_p1RootValid = false; }
-	ImGui::Text("プレイヤー1 の位置: (%.0f, %.0f, %.0f)", m_p1Pos.x, m_p1Pos.y, m_p1Pos.z);
+	if (ImGui::Button("後ろジャンプ##jump b"))      m_p1.Play("Back Jump", false);
 
-	ImGui::Text("構え: %s", m_p1IdleName.c_str());
-	ImGui::Text("技　: %s", m_p1AttackName.c_str());
+	ImGui::Checkbox("アニメの歩幅で移動する##apply root motion", &m_p1.applyRootMotion);
+	ImGui::SameLine();
+	if (ImGui::Button("位置を戻す##reset pos")) m_p1.Warp(Vector3(-150, -100, 0));
+	ImGui::Text("プレイヤー1 の位置: (%.0f, %.0f, %.0f)", m_p1.pos.x, m_p1.pos.y, m_p1.pos.z);
 
-	ImGui::SliderFloat("再生速度（キー/秒）##anim fps", &m_animFps, 1.0f, 60.0f);
-
-	if (m_p1Current)
-		ImGui::Text("再生中: %s  %d （%d〜%d / 全%d）  %.1f倍  %s",
-			m_p1CurrentName.c_str(), (int)m_p1AnimFrame,
-			m_p1FrameBegin, m_p1FrameEnd, m_p1CurrentFrames,
-			m_p1SpeedScale, m_p1Loop ? "(ループ)" : "(1回)");
+	ImGui::Text("構え: %s", m_p1.idleName.c_str());
+	ImGui::Text("技　: %s", m_p1.motions.attack.c_str());
+	ImGui::Text("再生中: %s  キー %d / 全%d  %s",
+		m_p1.CurrentName().c_str(), m_p1.Key(), m_p1.Keys(),
+		m_p1.IsLooping() ? "(ループ)" : "(1回)");
 }
 
 // フォルダを走査して一覧のキャッシュを更新する。
@@ -1323,8 +857,9 @@ bool FightScene::applyModelByName(const std::string& fileName, int& selectIndex,
 }
 
 
-// 「ライブラリ」タブの中身。Begin/End は呼ばない。
-void FightScene::drawLibraryUI()
+// 「カメラタブ」の中の、カメラワーク再生。Begin/End は呼ばない。
+// テイクの作成・編集・保存はモーション編集シーンで行う。ここでは選んで読み込み、C キーで再生するだけ
+void FightScene::drawCameraWorkPlayUI()
 {
 	// 選んだテキストをバッファへ書き戻す小道具
 	auto pickInto = [](const char* id, char* buf, size_t size,
@@ -1344,68 +879,15 @@ void FightScene::drawLibraryUI()
 				ImGui::EndCombo();
 			}
 			return changed;
-	};
-	ImGui::SeparatorText("キャラクター##Character");
+		};
 
 	bool dirty = false;
-	dirty |= pickInto("既存から選ぶ##Pick character", m_libChar, sizeof(m_libChar), m_libChars);
-	dirty |= ImGui::InputText("キャラ名##Character name", m_libChar, sizeof(m_libChar));
+	dirty |= pickInto("キャラ##Play character", m_libChar, sizeof(m_libChar), m_libChars);
+	dirty |= pickInto("技##Play move", m_libMove, sizeof(m_libMove), m_libMoves);
+	if (dirty) refreshLibraryLists();	// キャラや技が変わったら、下位の一覧を追従させる
+	pickInto("テイク##Play take", m_libTake, sizeof(m_libTake), m_libTakes);
 
-	// ---------------- 技 ----------------
-	ImGui::SeparatorText("技##Move");
-
-	dirty |= pickInto("既存から選ぶ##Pick move", m_libMove, sizeof(m_libMove), m_libMoves);
-	dirty |= ImGui::InputText("技名##Move name", m_libMove, sizeof(m_libMove));
-
-	// ---------------- テイク ----------------
-	ImGui::SeparatorText("テイク##Take");
-
-	pickInto("既存から選ぶ##Pick take", m_libTake, sizeof(m_libTake), m_libTakes);
-	ImGui::InputText("テイク名##Take name", m_libTake, sizeof(m_libTake));
-
-	// キャラや技が変わったら、下位の一覧を追従させる
-	if (dirty) refreshLibraryLists();
-
-	// ---------------- 保存される内容 ----------------
-	ImGui::SeparatorText("保存される内容##Contents");
-
-	ImGui::Text("制御点: %d 個", m_splineCam.PointCount());
-	ImGui::Text("モデル: P1 = %s", m_meshid.empty() ? "（なし）" : m_meshid.c_str());
-	ImGui::Text("　　　  P2 = %s", m_meshid2.empty() ? "（なし）" : m_meshid2.c_str());
-	ImGui::Text("基準位置: (%.0f, %.0f, %.0f)", m_p1Pos.x, m_p1Pos.y, m_p1Pos.z);
-	ImGui::TextDisabled("経路はこの基準位置からの相対座標で保存されます。");
-	ImGui::TextDisabled("キャラがステージのどこにいても同じ画が撮れます。");
-
-	// ---------------- 操作 ----------------
-	ImGui::Separator();
-
-	if (ImGui::Button("保存##Save take"))
-	{
-		CameraTake take;
-		m_splineCam.CaptureTo(take, m_p1Pos);	// 絶対 → 相対はここで行われる
-
-		take.character = m_libChar;
-		take.move = m_libMove;
-		take.name = m_libTake;
-		take.p1Model = m_meshid;
-		take.p2Model = m_meshid2;
-
-		std::string err;
-		if (CameraLibrary::Save(take, &err))
-		{
-			m_libStatus = std::string("保存しました: ")
-				+ m_libChar + " / " + m_libMove + " / " + m_libTake + ".json";
-			refreshLibraryLists();
-		}
-		else
-		{
-			m_libStatus = "保存できません: " + err;
-		}
-	}
-
-	ImGui::SameLine();
-
-	if (ImGui::Button("読み込み##Load take"))
+	if (ImGui::Button("読み込んで再生##Load take"))
 	{
 		CameraTake take;
 		std::string err;
@@ -1414,7 +896,7 @@ void FightScene::drawLibraryUI()
 		{
 			m_libStatus = "読み込めません: " + err;
 		}
-		else if (!m_splineCam.RestoreFrom(take, m_p1Pos))	// 相対 → 絶対
+		else if (!m_splineCam.RestoreFrom(take, m_p1.pos))	// 相対 → 絶対（今の P1 の足元が基準）
 		{
 			m_libStatus = "制御点が4点未満のため復元できません";
 		}
@@ -1434,30 +916,9 @@ void FightScene::drawLibraryUI()
 			m_libStatus = "読み込みました。" + warn;
 		}
 	}
-
 	ImGui::SameLine();
+	if (ImGui::Button("一覧を更新##Refresh")) refreshLibraryLists();	// モーション編集シーンで保存したテイクを拾う
 
-	if (ImGui::Button("削除##Delete take"))
-	{
-		if (CameraLibrary::Remove(m_libChar, m_libMove, m_libTake))
-		{
-			m_libStatus = std::string("削除しました: ") + m_libTake + ".json";
-			refreshLibraryLists();
-		}
-		else
-		{
-			m_libStatus = "削除できません（ファイルがありません）";
-		}
-	}
-
-	ImGui::SameLine();
-
-	if (ImGui::Button("一覧を更新##Refresh")) refreshLibraryLists();
-
-	// ---------------- 状態 ----------------
-	if (!m_libStatus.empty())
-	{
-		ImGui::Separator();
-		ImGui::TextWrapped("%s", m_libStatus.c_str());
-	}
+	ImGui::TextDisabled("テイクの作成・編集はモーション編集シーンで行います。");
+	if (!m_libStatus.empty()) ImGui::TextWrapped("%s", m_libStatus.c_str());
 }

@@ -25,7 +25,7 @@ public:
 
         auto now = std::chrono::steady_clock::now();
 
-        m_frameStartTime = now;
+        m_targetTime = now;
         m_prevFrameStartTime = now;
     }
 
@@ -42,7 +42,17 @@ public:
             ).count();
 
         m_prevFrameStartTime = now;
-        m_frameStartTime = now;
+
+        // このフレームを終える目標時刻 = 前回の目標時刻 + 1 フレーム。
+        // 「今 + 1 フレーム」にすると、sleep の寝過ごし（Windows では約 1ms）が毎フレームたまって
+        // 60 を指定しても 56〜57 FPS になってしまう。前回の目標から数えれば、寝過ごしは次のフレームで取り返せる
+        m_targetTime += std::chrono::microseconds(m_MicrosecondsPerFrame);
+
+        // 1 フレーム以上遅れているとき（重い処理・ブレークポイントなど）は今から数え直す。
+        // 遅れを取り返そうと、待たずに何フレームも続けて走るのを防ぐ
+        if (now > m_targetTime) {
+            m_targetTime = now + std::chrono::microseconds(m_MicrosecondsPerFrame);
+        }
 
         return static_cast<uint64_t>(delta_us);
     }
@@ -53,16 +63,12 @@ public:
      * 処理が早く終わった場合、目標FPSになるまで待機する。
      */
     void EndFrame() const {
-        auto targetTime =
-            m_frameStartTime +
-            std::chrono::microseconds(m_MicrosecondsPerFrame);
-
-        std::this_thread::sleep_until(targetTime);
+        std::this_thread::sleep_until(m_targetTime);
     }
 
 private:
     uint64_t m_MicrosecondsPerFrame = 0;
 
-    std::chrono::steady_clock::time_point m_frameStartTime;
+    std::chrono::steady_clock::time_point m_targetTime;			// このフレームを終える目標時刻
     std::chrono::steady_clock::time_point m_prevFrameStartTime;
 };

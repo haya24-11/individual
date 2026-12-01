@@ -147,11 +147,14 @@
     <ClInclude Include="CameraLibrary.h" />
     <ClInclude Include="CameraPose.h" />
     <ClInclude Include="CameraTake.h" />
+    <ClInclude Include="Character.h" />
     <ClInclude Include="fpscontrol.h" />
     <ClInclude Include="game.h" />
+    <ClInclude Include="InputBuffer.h" />
     <ClInclude Include="Inputmanager.h" />
     <ClInclude Include="Json.h" />
     <ClInclude Include="main.h" />
+    <ClInclude Include="MotionLibrary.h" />
     <ClInclude Include="scene\DepthOfField.h" />
     <ClInclude Include="scene\MotionScene.h" />
     <ClInclude Include="scene\MoveData.h" />
@@ -159,6 +162,7 @@
     <ClInclude Include="scene\FightScene.h" />
     <ClInclude Include="scene\FreeFlyCamera.h" />
     <ClInclude Include="scene\SplineCamera.h" />
+    <ClInclude Include="scene\CameraWorkEditor.h" />
     <ClInclude Include="scene\FightingCamera.h" />
     <ClInclude Include="system\AimOrientation.h">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
@@ -228,9 +232,12 @@
     <ClCompile Include="CameraBlend.cpp" />
     <ClCompile Include="CameraLibrary.cpp" />
     <ClCompile Include="CameraTake.cpp" />
+    <ClCompile Include="Character.cpp" />
     <ClCompile Include="game.cpp" />
+    <ClCompile Include="InputBuffer.cpp" />
     <ClCompile Include="Json.cpp" />
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="MotionLibrary.cpp" />
     <ClCompile Include="scene\DepthOfField.cpp" />
     <ClCompile Include="scene\MotionScene.cpp" />
     <ClCompile Include="scene\MoveData.cpp" />
@@ -238,6 +245,7 @@
     <ClCompile Include="scene\FightScene.cpp" />
     <ClCompile Include="scene\FreeFlyCamera.cpp" />
     <ClCompile Include="scene\SplineCamera.cpp" />
+    <ClCompile Include="scene\CameraWorkEditor.cpp" />
     <ClCompile Include="scene\FightingCamera.cpp" />
     <ClCompile Include="system\AssimpPerse.cpp" />
     <ClCompile Include="system\BoneCombMatrix.cpp" />

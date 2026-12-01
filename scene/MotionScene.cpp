@@ -172,14 +172,24 @@ void MotionScene::init()
 
 	// 素材の一覧を作り、最初の技の素材を決める
 	scanMotionFolder();
-	if (!selectMotion("sword and shield slash", true) && !m_motionList.empty())
+	if (!selectMotion("Uppercut Jab", true) && !m_motionList.empty())
 		selectMotion(m_motionList.front().name, true);
 
 	refreshSavedList();
 	setFrame(1);
 
+	// 相手役（P2）。P1 は原点で +X を向いているので、間合いぶん右に置いて -X を向かせる
+	m_motionLib.Scan("assets/motion");
+	m_p2.pos   = Vector3(m_p2Distance, 0.0f, 0.0f);
+	m_p2.faceY = PI / 2.0f;
+	m_p2.Init(&m_motionLib, "assets/motion/X Bot.fbx", "assets/motion/");
+
+	// カメラワーク（スプライン・ライブラリ・ギズモ・プレビュー）
+	m_camWork.Init(Vector3(m_p2Distance * 0.5f, 100.0f, 0.0f));	// 2人のまん中・胸の高さあたり
+
 	// ツール窓。this を渡すので、このシーンが表示中のときだけ出る
 	DebugUI::RedistDebugFunction([this]() { drawToolsUI(); }, this);
+	DebugUI::RedistDebugFunction([this]() { m_camWork.DrawPreviewWindow(); }, this);
 }
 
 void MotionScene::dispose()
@@ -337,6 +347,11 @@ void MotionScene::update(uint64_t deltatime)
 	}
 
 	applyPose();
+
+	// 相手役（構えをループ）とカメラワークの再生
+	m_p2.pos = Vector3(m_p2Distance, 0.0f, 0.0f);
+	m_p2.Update();
+	m_camWork.Update(dt);
 }
 
 // ================================================================ カメラ
@@ -465,10 +480,9 @@ void MotionScene::drawHitboxes(const Matrix4x4& world)
 	}
 }
 
-void MotionScene::draw(uint64_t deltatime)
+// 床・P1・P2。メイン画面とカメラワークのプレビューで共通（view/proj は呼び出し前に設定済み）
+void MotionScene::drawSceneGeometry()
 {
-	m_camera.Draw();
-
 	// 床
 	ShaderManager::Get<CShader>("Shader3D")->SetGPU();
 	if (m_showFloor && m_floor)
@@ -478,7 +492,7 @@ void MotionScene::draw(uint64_t deltatime)
 		Renderer::DisableCulling(true);
 	}
 
-	// キャラ
+	// P1（技を出すキャラ）
 	const Matrix4x4 world = worldMatrix();
 	if (m_mesh && m_anim)
 	{
@@ -488,9 +502,30 @@ void MotionScene::draw(uint64_t deltatime)
 		m_boneComb.SetGPU();
 		m_mesh->Draw();
 	}
-	ShaderManager::Get<CShader>("Shader3D")->SetGPU();
 
-	if (!m_mesh || !m_anim) return;
+	// P2（相手役）
+	if (m_showP2) m_p2.Draw();
+
+	ShaderManager::Get<CShader>("Shader3D")->SetGPU();
+}
+
+void MotionScene::draw(uint64_t deltatime)
+{
+	// メイン画面の視点：編集カメラ か カメラワーク（スプライン）か
+	if (m_viewCameraWork) m_camWork.SplineView().Draw();
+	else                  m_camera.Draw();
+
+	drawSceneGeometry();
+
+	// カメラワークの経路と制御点（スプライン視点で見ているときは、目の前に出て邪魔なので描かない）
+	if (!m_viewCameraWork) m_camWork.DrawInScene();
+
+	// 編集カメラのまま、スプライン視点の映像をプレビュー窓へ撮る。
+	// プレビューは view/proj をスプライン視点に変えるので、メイン画面の描画がすべて終わってから行う
+	auto renderPreview = [this]() { m_camWork.RenderPreview([this]() { drawSceneGeometry(); }); };
+
+	if (!m_mesh || !m_anim) { renderPreview(); return; }
+	const Matrix4x4 world = worldMatrix();
 
 	// ここから先の可視化は、奥行きを無視して常に手前に出す
 	Renderer::SetDepthEnable(false);
@@ -504,7 +539,7 @@ void MotionScene::draw(uint64_t deltatime)
 	DrawLine(Vector3(0, 0.5f, -30), Vector3(0, 0.5f, 30), Color(1, 1, 1, 1));
 
 	if (m_showSkeleton) drawSkeleton(world);
-	if (m_editMode == EditMode::Pose)
+	if (m_editMode == EditMode::Pose && !m_viewCameraWork)	// リングは編集カメラで操作するもの
 	{
 		SetLineWidth(3.0f);		// 回転リングは少し太く
 		drawRings(world);
@@ -517,9 +552,11 @@ void MotionScene::draw(uint64_t deltatime)
 	if (m_showHitbox)  drawHitboxes(world);
 	Renderer::SetFillMode(D3D11_FILL_SOLID);
 
-	drawBoxHandles();		// 選んでいる箱の辺・角のつまみ
+	if (!m_viewCameraWork) drawBoxHandles();		// 選んでいる箱の辺・角のつまみ
 
 	Renderer::SetDepthEnable(true);
+
+	renderPreview();
 }
 
 // ================================================================ ツール
@@ -532,12 +569,17 @@ void MotionScene::refreshSavedList()
 
 void MotionScene::drawToolsUI()
 {
-	updateCameraInput();	// マウスの状態は ImGui のフレームの中で読むのが確実
-	// 左クリックで触るものによって、関節（FK）か判定の箱かを扱う
-	if (m_editMode == EditMode::Pose) updatePoseInput();
-	else                              updateBoxInput();
+	// 3D 画面のマウス操作は編集カメラで行うもの。スプライン視点で見ている間は止める
+	if (!m_viewCameraWork)
+	{
+		updateCameraInput();	// マウスの状態は ImGui のフレームの中で読むのが確実
+		// 左クリックで触るものによって、関節（FK）・判定の箱・カメラワークの制御点を扱う
+		if      (m_editMode == EditMode::Pose)   updatePoseInput();
+		else if (m_editMode == EditMode::Camera) m_camWork.UpdatePicking(m_camera);
+		else                                     updateBoxInput();
+	}
 
-	// Ctrl+Z で元に戻す、Esc で選択を外す、1/2/3 で触るものを切り替える（文字の入力中は奪わない）
+	// Ctrl+Z で元に戻す、Esc で選択を外す、1/2/3/4 で触るものを切り替える（文字の入力中は奪わない）
 	const ImGuiIO& io = ImGui::GetIO();
 	if (!io.WantTextInput)
 	{
@@ -547,12 +589,14 @@ void MotionScene::drawToolsUI()
 			if (m_editMode == EditMode::Pose)    m_poseBone.clear();
 			if (m_editMode == EditMode::Hitbox)  m_selHitbox = -1;
 			if (m_editMode == EditMode::Hurtbox) m_selHurt = -1;
+			if (m_editMode == EditMode::Camera)  m_camWork.ClearSelection();
 		}
 		if (!io.KeyCtrl)
 		{
 			if (ImGui::IsKeyPressed(ImGuiKey_1, false)) setEditMode(EditMode::Pose);
 			if (ImGui::IsKeyPressed(ImGuiKey_2, false)) setEditMode(EditMode::Hitbox);
 			if (ImGui::IsKeyPressed(ImGuiKey_3, false)) setEditMode(EditMode::Hurtbox);
+			if (ImGui::IsKeyPressed(ImGuiKey_4, false)) setEditMode(EditMode::Camera);
 		}
 	}
 
@@ -573,6 +617,8 @@ void MotionScene::drawToolsUI()
 	if (ImGui::RadioButton("攻撃判定 (2)##mode hit",   m_editMode == EditMode::Hitbox))  setEditMode(EditMode::Hitbox);
 	ImGui::SameLine();
 	if (ImGui::RadioButton("やられ判定 (3)##mode hurt", m_editMode == EditMode::Hurtbox)) setEditMode(EditMode::Hurtbox);
+	ImGui::SameLine();
+	if (ImGui::RadioButton("カメラ (4)##mode camera",   m_editMode == EditMode::Camera))  setEditMode(EditMode::Camera);
 
 	if (ImGui::CollapsingHeader("技ファイル##file", ImGuiTreeNodeFlags_DefaultOpen))           drawFileUI();
 	if (ImGui::CollapsingHeader("素材モーション##source", ImGuiTreeNodeFlags_DefaultOpen))      drawSourceUI();
@@ -584,6 +630,13 @@ void MotionScene::drawToolsUI()
 	if (ImGui::CollapsingHeader("姿勢の編集（FK）##pose", ImGuiTreeNodeFlags_DefaultOpen))      drawPoseUI();
 	if (ImGui::CollapsingHeader("攻撃判定##hitbox", ImGuiTreeNodeFlags_DefaultOpen))           drawHitboxUI();
 	if (ImGui::CollapsingHeader("やられ判定（キャラ共通）##hurtbox"))                           drawHurtUI();
+	if (ImGui::CollapsingHeader("カメラワーク（スプライン）##camwork spline"))
+	{
+		ImGui::TextDisabled("カメラ (4) にすると、3D 画面で制御点（緑）・注視点（青）をクリックして選び、矢印をドラッグして動かせます");
+		m_camWork.DrawSplineUI();
+	}
+	if (ImGui::CollapsingHeader("カメラワーク ライブラリ##camwork library"))
+		m_camWork.DrawLibraryUI(Vector3::Zero, "X Bot.fbx", "X Bot.fbx");	// 基準位置は P1 の足元（原点）
 	if (ImGui::CollapsingHeader("表示##view"))                                                 drawViewUI();
 
 	ImGui::End();
@@ -990,6 +1043,19 @@ void MotionScene::drawViewUI()
 	ImGui::SliderFloat("距離##cam dist", &m_camDist, 80.0f, 2000.0f, "%.0f");
 	ImGui::SliderFloat("見る高さ##cam target y", &m_camTarget.y, -50.0f, 300.0f, "%.0f");
 	applyCamera();
+
+	ImGui::SeparatorText("カメラワーク###camwork view");
+	ImGui::TextUnformatted("メイン画面の視点:");
+	ImGui::SameLine();
+	if (ImGui::RadioButton("編集カメラ##view edit", !m_viewCameraWork)) m_viewCameraWork = false;
+	ImGui::SameLine();
+	if (ImGui::RadioButton("カメラワーク##view camwork", m_viewCameraWork)) m_viewCameraWork = true;
+	ImGui::Checkbox("カメラワークのプレビュー窓##camwork preview", &m_camWork.previewOpen);
+	ImGui::TextDisabled("再生はスプラインの「再生設定」の「有効」で始まります");
+
+	ImGui::SeparatorText("相手役（P2）###p2");
+	ImGui::Checkbox("P2 を表示##show p2", &m_showP2);
+	ImGui::SliderFloat("間合い##p2 distance", &m_p2Distance, 80.0f, 800.0f, "%.0f");
 }
 
 // ================================================================ 姿勢の編集（FK）

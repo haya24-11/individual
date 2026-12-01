@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -16,10 +16,14 @@
 #include "../system/BoneCombMatrix.h"
 #include "MoveData.h"
 #include "Hurtbox.h"
+#include "CameraWorkEditor.h"
+#include "../MotionLibrary.h"
+#include "../Character.h"
 
-// モーション編集シーン。
+// モーション編集シーン。技づくりに関わる編集はすべてここで行う。
 // FBX の一部を切り出して「技」にし、コマ送りで確かめながら攻撃判定をフレーム単位で置く。
-// 作った技は MoveLibrary/<技名>.json に保存する
+// 作った技は MoveLibrary/<技名>.json に保存する。
+// カメラワーク（スプラインカメラ）もここで作り、CameraLibrary/<キャラ>/<技>/<テイク>.json に保存する
 class MotionScene : public IScene
 {
 public:
@@ -127,8 +131,20 @@ private:
 	void  drawRings(const Matrix4x4& world);
 	void  drawPoseUI();
 
+	// ---- カメラワーク ----
+	CameraWorkEditor m_camWork;
+	bool m_viewCameraWork = false;		// メイン画面をスプライン視点で見る（false なら編集カメラ）
+
+	// ---- 相手役（P2）。カメラワークで2人の入り方を見るために構えで立たせておく ----
+	MotionLibrary m_motionLib;			// P2 のモーション（構え）の読み込み先
+	Character     m_p2;
+	bool  m_showP2     = true;
+	float m_p2Distance = 300.0f;		// 間合い（対戦の初期位置と同じ 300）
+
+	void drawSceneGeometry();			// 床・P1・P2（メイン画面とカメラワークのプレビューで共通）
+
 	// ---- 3D 画面の左クリックで触るもの ----
-	enum class EditMode { Pose, Hitbox, Hurtbox };
+	enum class EditMode { Pose, Hitbox, Hurtbox, Camera };
 	EditMode m_editMode = EditMode::Pose;
 	void setEditMode(EditMode mode);
 
