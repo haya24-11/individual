@@ -7,6 +7,8 @@
 #include "../system/CDirectInput.h"
 #include "../system/LineDrawer.h"
 #include "../system/scenemanager.h"
+#include "../system/LoadingScreen.h"
+#include "../CameraLibrary.h"
 #include <algorithm>
 #include <array>
 #include <cfloat>
@@ -18,6 +20,10 @@ namespace
 {
 	// キャラは +X を向かせる（対戦画面の P1 と同じ向き）。判定の「前方」= +X になる
 	constexpr float kFaceY = -PI / 2.0f;
+
+	// 対戦画面の地面の高さ。対戦カメラの高さ設定はこの地面を前提にしているので、
+	// 地面が y=0 の編集画面では、そのぶん持ち上げて同じ画にする
+	constexpr float kFightFloorY = -100.0f;
 
 	// 骨格表示でつなぐボーンの組（Mixamo の X Bot）
 	struct BonePair { const char* from; const char* to; };
@@ -159,6 +165,7 @@ void MotionScene::init()
 	// X Bot（スキン+ボーン）。ルートの水平移動はその場再生にして、移動量は別に計算する
 	m_mesh = std::make_unique<CAnimationMeshBlender>();
 	m_mesh->Load("assets/motion/X Bot.fbx", "assets/motion/");
+	LoadingScreen::Progress(0.40f);	// ロード画面のバー（X Bot の読み込みが重い。2 回あるので半分ずつ）
 	m_mesh->SetLockRootXZ(true);
 	m_mesh->SetPoseOffsets(&m_poseOffsets);	// FK で足した回転を毎回かけてもらう
 	m_boneComb.Create();
@@ -172,17 +179,19 @@ void MotionScene::init()
 
 	// 素材の一覧を作り、最初の技の素材を決める
 	scanMotionFolder();
-	if (!selectMotion("Uppercut Jab", true) && !m_motionList.empty())
+	if (!selectMotion("Stand Jab", true) && !m_motionList.empty())
 		selectMotion(m_motionList.front().name, true);
 
 	refreshSavedList();
 	setFrame(1);
+	LoadingScreen::Progress(0.50f);
 
 	// 相手役（P2）。P1 は原点で +X を向いているので、間合いぶん右に置いて -X を向かせる
 	m_motionLib.Scan("assets/motion");
 	m_p2.pos   = Vector3(m_p2Distance, 0.0f, 0.0f);
 	m_p2.faceY = PI / 2.0f;
 	m_p2.Init(&m_motionLib, "assets/motion/X Bot.fbx", "assets/motion/");
+	LoadingScreen::Progress(0.95f);
 
 	// カメラワーク（スプライン・ライブラリ・ギズモ・プレビュー）
 	m_camWork.Init(Vector3(m_p2Distance * 0.5f, 100.0f, 0.0f));	// 2人のまん中・胸の高さあたり
@@ -351,7 +360,52 @@ void MotionScene::update(uint64_t deltatime)
 	// 相手役（構えをループ）とカメラワークの再生
 	m_p2.pos = Vector3(m_p2Distance, 0.0f, 0.0f);
 	m_p2.Update();
-	m_camWork.Update(dt);
+	updateMoveCamera(dt);
+}
+
+// ================================================================ 技のカメラ
+
+// 技のテイク（キャラ/技名/テイク）が変わったら、カメラワークの経路に読み込む。
+// 同じテイクのままなら読み直さない（編集中の経路を消さないように）
+void MotionScene::syncMoveTake()
+{
+	const MoveCamera& cam = m_move.camera;
+	const std::string key = TakeKey(cam.character, m_nameBuf, cam.take);
+	if (key == m_camTakeKey) return;
+	m_camTakeKey = key;
+
+	m_camTakeError.clear();
+	if (m_camWork.LoadedTakeKey() == key) return;	// もう読み込んである
+	if (!m_camWork.LoadTake(cam.character, m_nameBuf, cam.take, &m_camTakeError))
+		m_camTakeError = "テイクを読み込めません: " + m_camTakeError;
+}
+
+void MotionScene::updateMoveCamera(float dt)
+{
+	if (!moveCameraActive())
+	{
+		m_camSample = CamSample{};
+		m_camTakeKey.clear();		// 次に有効にしたとき読み込み直す
+		m_camWork.Update(dt);		// 今までどおり（自由に再生・F を指定して見る）
+		return;
+	}
+
+	syncMoveTake();
+	if (!m_camTakeError.empty())	// テイクが無い：別の経路で同期しないよう、今までどおりにしておく
+	{
+		m_camSample = CamSample{};
+		m_camWork.Update(dt);
+		return;
+	}
+
+	// 戻り先の対戦カメラ。P1 は技の動きで進んだ位置、P2 は間合いの位置。
+	// 毎 F 目標へ即スナップさせて、コマ送りでどの F へ飛んでも同じ画にする
+	m_fightCam.ResetSnap();
+	m_fightCam.Update(dt, m_fightView, m_rootOffset, m_p2.pos);
+	const Vector3 lift(0.0f, -kFightFloorY, 0.0f);
+
+	m_camSample = m_camWork.UpdateForMove(m_move.camera, currentFrame(), totalFrames(),
+		m_fightView.GetPosition() + lift, m_fightView.GetLookat() + lift);
 }
 
 // ================================================================ カメラ
@@ -604,6 +658,8 @@ void MotionScene::drawToolsUI()
 	ImGui::SetNextWindowSize(ImVec2(560, 760), ImGuiCond_FirstUseEver);
 	ImGui::Begin("モーション編集 ツール###Motion Tools");
 
+	if (ImGui::Button("← タイトルへ##to title")) SceneManager::RequestScene("TitleScene");
+	ImGui::SameLine();
 	if (ImGui::Button("← 対戦画面へ戻る##to fight")) SceneManager::RequestScene("FightScene");
 	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
 	ImGui::TextWrapped("Space 再生/停止   ←→ コマ送り   右ドラッグ 視点   中ドラッグ 上下   ホイール 寄る/引く   Ctrl+Z 元に戻す");
@@ -620,7 +676,15 @@ void MotionScene::drawToolsUI()
 	ImGui::SameLine();
 	if (ImGui::RadioButton("カメラ (4)##mode camera",   m_editMode == EditMode::Camera))  setEditMode(EditMode::Camera);
 
-	if (ImGui::CollapsingHeader("技ファイル##file", ImGuiTreeNodeFlags_DefaultOpen))           drawFileUI();
+	if (ImGui::CollapsingHeader("技ファイル##file", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		drawFileUI();
+		if (ImGui::TreeNodeEx("この技のカメラ##movecam", ImGuiTreeNodeFlags_DefaultOpen))
+		{
+			drawMoveCameraUI();
+			ImGui::TreePop();
+		}
+	}
 	if (ImGui::CollapsingHeader("素材モーション##source", ImGuiTreeNodeFlags_DefaultOpen))      drawSourceUI();
 	if (ImGui::CollapsingHeader("再生とタイムライン##timeline", ImGuiTreeNodeFlags_DefaultOpen))
 	{
@@ -664,6 +728,7 @@ void MotionScene::drawFileUI()
 	{
 		m_move.hitboxes.clear();
 		m_move.poseLayer.clear();
+		m_move.camera = MoveCamera{};	// カメラも外す（前の技のカメラが残らないように）
 		m_undo.clear();
 		m_selHitbox = -1;
 		selectMotion(m_move.motion, true);
@@ -724,6 +789,81 @@ void MotionScene::drawFileUI()
 	}
 
 	if (!m_status.empty()) ImGui::TextWrapped("%s", m_status.c_str());
+}
+
+// この技にひもづけるカメラワーク（段階2：値の設定だけ。タイムラインとの同期は段階3）
+void MotionScene::drawMoveCameraUI()
+{
+	MoveCamera& cam = m_move.camera;
+	const std::string moveName = m_nameBuf;	// テイクは CameraLibrary/<キャラ>/<技名>/ から選ぶ
+
+	// キャラ（CameraLibrary のフォルダ）。フォルダを見るのはコンボを開いたときだけ
+	if (ImGui::BeginCombo("キャラ##movecam char", cam.character.empty() ? "（選んでください）" : cam.character.c_str()))
+	{
+		for (const std::string& c : CameraLibrary::Characters())
+			if (ImGui::Selectable(c.c_str(), c == cam.character)) cam.character = c;
+		ImGui::EndCombo();
+	}
+
+	// テイク。「（なし）」でカメラを外す
+	if (ImGui::BeginCombo("テイク##movecam take", cam.IsSet() ? cam.take.c_str() : "（なし）"))
+	{
+		if (ImGui::Selectable("（なし）##movecam none", !cam.IsSet())) cam.take.clear();
+		for (const std::string& t : CameraLibrary::Takes(cam.character, moveName))
+			if (ImGui::Selectable(t.c_str(), t == cam.take)) cam.take = t;
+		ImGui::EndCombo();
+	}
+	ImGui::TextDisabled("CameraLibrary/%s/%s/ のテイクから選びます", cam.character.c_str(), moveName.c_str());
+
+	if (!cam.IsSet()) return;	// カメラなしなら、ここから下の設定は出さない
+
+	if (ImGui::InputInt("開始 F##movecam start", &cam.startFrame))    cam.startFrame   = std::max(cam.startFrame, 1);
+	if (ImGui::InputInt("戻り F##movecam return", &cam.returnFrames)) cam.returnFrames = std::max(cam.returnFrames, 0);
+	ImGui::Checkbox("左向きのとき左右反転##movecam mirror", &cam.mirror);
+
+	ImGui::TextUnformatted("テイクが先に終わったら:");
+	ImGui::SameLine();
+	if (ImGui::RadioButton("すぐ戻す##movecam return", cam.endMode == CamEnd::Return)) cam.endMode = CamEnd::Return;
+	ImGui::SameLine();
+	if (ImGui::RadioButton("最後の画で止める##movecam hold", cam.endMode == CamEnd::Hold)) cam.endMode = CamEnd::Hold;
+
+	ImGui::Checkbox("技が先に終わったら途中で戻す##movecam cut", &cam.cutAtMoveEnd);
+
+	// ---- タイムラインに合わせる（段階3）----
+	ImGui::Separator();
+	ImGui::Checkbox("タイムラインに合わせる（技の F でカメラを決める）##movecam sync", &m_camSync);
+	if (!m_camSync) return;
+
+	const ImVec4 kWarn(1.0f, 0.75f, 0.3f, 1.0f);
+	if (!m_camTakeError.empty())
+	{
+		ImGui::TextColored(kWarn, "%s", m_camTakeError.c_str());
+		return;
+	}
+
+	// カメラワーク側で別の経路（ライブラリから読んだ別テイクなど）を開いているとき
+	const std::string& loaded = m_camWork.LoadedTakeKey();
+	if (loaded != TakeKey(cam.character, moveName, cam.take))
+	{
+		ImGui::TextColored(kWarn, "カメラワークで別の経路を開いています（%s）", loaded.empty() ? "未保存の経路" : loaded.c_str());
+		if (ImGui::Button("技のテイクを読み直す##movecam reload")) m_camTakeKey.clear();	// 次の F で読み込み直す
+	}
+
+	const int takeLen = m_camWork.Spline().FrameCount();
+	ImGui::Text("テイク %d F：技の %d F 目 〜 %d F 目（技の全体 %d F）",
+		takeLen, cam.startFrame, cam.startFrame + takeLen - 1, totalFrames());
+	ImGui::Text("今の F（%d F）: %s", currentFrame(), CamPhaseName(m_camSample.phase));
+	if (m_camSample.phase == CamPhase::Play || m_camSample.phase == CamPhase::Hold || m_camSample.phase == CamPhase::Return)
+	{
+		ImGui::SameLine();
+		ImGui::TextDisabled("（テイク %d F 目）", m_camSample.takeFrame);
+	}
+	if (m_camWork.Spline().IsLoop())
+		ImGui::TextColored(kWarn, "このテイクはループ ON です。技用はループ OFF にすると、最後の F が経路の終点になります");
+
+	ImGui::Checkbox("メイン画面をカメラワーク視点にする##movecam view", &m_viewCameraWork);
+	ImGui::SameLine();
+	ImGui::Checkbox("プレビュー窓##movecam preview", &m_camWork.previewOpen);
 }
 
 void MotionScene::drawSourceUI()
@@ -812,7 +952,9 @@ void MotionScene::drawTimelineUI()
 	const float rulerH = 16.0f;
 	const float rowH   = 12.0f;
 	const int   rows   = (int)m_move.hitboxes.size();
-	const float height = barH + rulerH + rows * rowH + 4.0f;
+	const bool  showCam = moveCameraActive() && m_camTakeError.empty();	// 技のカメラの帯を出すか
+	const float camRowH = showCam ? 10.0f : 0.0f;
+	const float height = barH + rulerH + rows * rowH + camRowH + 4.0f;
 
 	const ImVec2 p0 = ImGui::GetCursorScreenPos();
 	ImGui::InvisibleButton("##timeline", ImVec2(width, height));
@@ -879,6 +1021,27 @@ void MotionScene::drawTimelineUI()
 		dl->AddRectFilled(ImVec2(x0, y0 + 1), ImVec2(std::max(x1, x0 + 2), y0 + rowH - 1), col, 2.0f);
 	}
 
+	// 技のカメラの帯（攻撃判定の行の下）。再生＝濃い水色、最後の画で止める＝薄い水色、戻り＝紫がだんだん薄く
+	if (showCam)
+	{
+		const int   takeLen = m_camWork.Spline().FrameCount();
+		const float y0      = p0.y + barH + rulerH + rows * rowH;
+		for (int f = 1; f <= total; ++f)
+		{
+			const CamSample s = SampleMoveCamera(m_move.camera, takeLen, f, total);
+			ImU32 col;
+			switch (s.phase)
+			{
+			case CamPhase::Play:   col = IM_COL32(60, 190, 230, 255); break;
+			case CamPhase::Hold:   col = IM_COL32(60, 190, 230, 110); break;
+			case CamPhase::Return: col = IM_COL32(170, 120, 230, (int)(60 + 180 * (1.0f - s.toFight))); break;
+			default: continue;	// 待ち・戻り終わり（対戦カメラ）は塗らない
+			}
+			const float x0 = p0.x + (f - 1) * cellW;
+			dl->AddRectFilled(ImVec2(x0, y0 + 1), ImVec2(x0 + cellW, y0 + camRowH - 1), col);
+		}
+	}
+
 	// 姿勢キー。選んでいる関節のキーは黄色のひし形、ほかの関節のキーは帯の上の小さな白い点
 	for (const BoneTrack& t : m_move.poseLayer)
 	{
@@ -920,6 +1083,13 @@ void MotionScene::drawTimelineUI()
 	ImGui::TextColored(ImVec4(0.47f, 0.20f, 0.20f, 1), "■隙間");    ImGui::SameLine();
 	ImGui::TextColored(ImVec4(0.24f, 0.43f, 0.82f, 1), "■硬直");     ImGui::SameLine();
 	ImGui::TextColored(ImVec4(1.00f, 0.86f, 0.16f, 1), "◆姿勢キー");
+	if (showCam)
+	{
+		ImGui::TextColored(ImVec4(0.24f, 0.75f, 0.90f, 1), "■カメラ再生");     ImGui::SameLine();
+		ImGui::TextColored(ImVec4(0.24f, 0.75f, 0.90f, 0.5f), "■最後の画");    ImGui::SameLine();
+		ImGui::TextColored(ImVec4(0.67f, 0.47f, 0.90f, 1), "■戻り");          ImGui::SameLine();
+		ImGui::TextDisabled("（塗っていない F は対戦カメラ）");
+	}
 }
 
 void MotionScene::drawHitboxUI()

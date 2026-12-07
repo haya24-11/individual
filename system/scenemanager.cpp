@@ -1,6 +1,7 @@
 ﻿#include	"scenemanager.h"
 #include	"SceneClassFactory.h"
 #include	"DebugUI.h"
+#include	"LoadingScreen.h"
 
 // 登録されているシーンを全て破棄する
 void SceneManager::Dispose() 
@@ -24,7 +25,11 @@ void SceneManager::SetCurrentScene(std::string currentscenename)
 	{
 		auto obj = SceneClassFactory::getInstance().create(currentscenename);
 		if (!obj) return;	// 登録されていない名前なら今のシーンのまま
+
+		// init の間はロード画面を出す（init の中で LoadingScreen::Progress を呼ぶとバーが伸びる）
+		LoadingScreen::Begin();
 		obj->init();
+		LoadingScreen::End();
 		it = m_scenes.emplace(currentscenename, std::move(obj)).first;
 	}
 

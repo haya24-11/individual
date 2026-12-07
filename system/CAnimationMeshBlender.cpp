@@ -59,6 +59,45 @@ void CAnimationMeshBlender::BlendLocalPose(
     }
 }
 
+// 切り替えのクロスフェード（前後のモーションを別々のキー番号で読んで混ぜる）
+void CAnimationMeshBlender::UpdateCrossFade(
+    BoneCombMatrix& bonecombarray,
+    const aiAnimation* from, int fromKey,
+    const aiAnimation* to,   int toKey,
+    float rate)
+{
+    // 1) それぞれのローカル姿勢を作って混ぜる
+    std::unordered_map<std::string, SRTQ> localposefrom;
+    std::unordered_map<std::string, SRTQ> localposeto;
+    BuildLocalPoseMap(from, fromKey, localposefrom);
+    BuildLocalPoseMap(to,   toKey,   localposeto);
+
+    std::unordered_map<std::string, SRTQ> blendedlocalpose;
+    BlendLocalPose(localposefrom, localposeto, rate, blendedlocalpose);
+
+    // モーション編集で足した回転（ブレンドした後にかける）
+    ApplyPoseOffsets(blendedlocalpose);
+
+    // 2) ボーンのアニメーション行列にする
+    for (auto& [bonename, srtq] : blendedlocalpose) {
+        BONE* bone = &m_BoneDictionary[bonename];
+
+        Matrix4x4 scalemtx = Matrix4x4::CreateScale(srtq.scale);
+        Matrix4x4 rotmtx = Matrix4x4::CreateFromQuaternion(srtq.quat);
+        Matrix4x4 transmtx = Matrix4x4::CreateTranslation(srtq.pos);
+
+        bone->AnimationMatrix = scalemtx * rotmtx * transmtx;
+    }
+
+    // 3) 親から順に掛け合わせて、定数バッファ用の配列へ
+    UpdateBoneMatrix(&m_AssimpNodeNameTree, Matrix4x4::Identity);
+
+    for (const auto& bone : m_BoneDictionary)
+    {
+        bonecombarray.ConstantBufferMemory.BoneCombMtx[bone.second.idx] = bone.second.Matrix.Transpose();
+    }
+}
+
 void CAnimationMeshBlender::UpdateBlended(BoneCombMatrix& bonecombarray, int& CurrentFrame)
 {
     // 1) Aローカル姿勢マップを構築

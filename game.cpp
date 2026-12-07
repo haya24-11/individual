@@ -23,7 +23,7 @@ void gameinit()
 	SceneManager::Init();
 
 	//　シーン選択
-	SceneManager::SetCurrentScene("FightScene");
+	SceneManager::SetCurrentScene("TitleScene");	// タイトルから始める（対戦画面へはタイトルから移る）
 
 }
 

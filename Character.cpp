@@ -15,10 +15,23 @@ bool Character::Init(MotionLibrary* lib, const std::string& modelPath, const std
 	return Play(idleName, true);
 }
 
-bool Character::Play(const std::string& name, bool loop)
+bool Character::Play(const std::string& name, bool loop, int blendFrames)
 {
 	aiAnimation* a = m_lib ? m_lib->Get(name) : nullptr;
 	if (!a || !m_mesh) return false;
+
+	// ブレンド：切り替える前のモーションと、今表示しているキーを覚えておく
+	if (blendFrames > 0 && m_current)
+	{
+		m_blendFrom    = m_current;
+		m_blendFromKey = m_key;
+		m_blendTotal   = blendFrames;
+		m_blendLeft    = blendFrames;
+	}
+	else
+	{
+		m_blendLeft = 0;	// 混ぜずにすぐ切り替える
+	}
 
 	m_current = a;
 	m_currentName = name;
@@ -45,13 +58,39 @@ void Character::Update()
 		else        { key = last; m_finished = true; }				// 最後のキーで止める。次の動きは Control が決める
 	}
 
+	// 1 回再生は、最後のキーを 2F 表示し終わる F で終わりにする（全体 = キー数 × 2F。15 キーなら 30F）。
+	// 次の F の Control で次の動きへ移る
+	if (!m_loop && (m_frame + 1) * kKeysPerSec / kGameFps > last) m_finished = true;
+
 	// 構えは腰が前後にわずかに揺れるだけなので動かさない（カメラが揺れる原因になる）
-	if (applyRootMotion && m_currentName != idleName)
+	// 歩きはアニメの腰の動きを使わず、決めた速さで一定に動かす（アニメは見た目だけ）
+	if (m_state == CharState::Walk)
+		applyWalk();
+	else if (applyRootMotion && m_currentName != idleName)
 		applyRoot(key);
 
 	m_key = key;
-	m_mesh->Update(m_bones, key);
+	if (m_blendLeft > 0 && m_blendFrom)
+	{
+		// 混ぜる割合は F ごとに少しずつ新しいモーションへ寄せる（4F なら 0.2 → 0.4 → 0.6 → 0.8、その次の F から 1.0）
+		const float rate = 1.0f - (float)m_blendLeft / (float)(m_blendTotal + 1);
+		m_mesh->UpdateCrossFade(m_bones, m_blendFrom, m_blendFromKey, m_current, key, rate);
+		--m_blendLeft;
+	}
+	else
+	{
+		m_mesh->Update(m_bones, key);
+	}
 	++m_frame;
+}
+
+void Character::applyWalk()
+{
+	// 前（相手の方向）は、モデルの -Z を向きで回したもの（読み込みで左手系に変換しているので、モデルの前は -Z）。
+	// 回し方はルートモーションと同じ
+	const Vector3 fwd   = Vector3::TransformNormal(Vector3(0.0f, 0.0f, -1.0f), Matrix4x4::CreateRotationY(faceY));
+	const float   speed = (m_walkDir > 0) ? walkFwdSpeed : -walkBackSpeed;
+	pos += fwd * speed;
 }
 
 void Character::applyRoot(int key)
@@ -113,12 +152,21 @@ void Character::Control(const InputBuffer& in)
 
 
 	case CharState::CrouchDown:
+		// しゃがみ始めの途中でも攻撃は受け付ける（しゃがみきる前の姿勢から 2F 混ぜてつなぐ）
+		if (const int atk = pressedAttack(in); atk >= 0) { enter(CharState::CrouchAttack, motions.crouchAttack[atk], false, kBlendCrouchAttack); break; }
+		if (m_finished) settleCrouch(in);
+		break;
+
 	case CharState::CrouchGuardEnd:
+	case CharState::CrouchAttack:
+		// 終わったら、レバーに合わせてガード・しゃがみ・立ち上がりへ
 		if (m_finished) settleCrouch(in);
 		break;
 
 	case CharState::Crouch:
 	{
+		// しゃがみ中の攻撃：押したボタンのしゃがみ技。最初の形がしゃがみ中と同じなので混ぜなくてよい
+		if (const int atk = pressedAttack(in); atk >= 0) { enter(CharState::CrouchAttack, motions.crouchAttack[atk], false); break; }
 		const int d = in.Dir(Facing());
 		if (d == 1)                enter(CharState::CrouchGuard, motions.guard, false);	// 後ろ下でガード
 		else if (d != 2 && d != 3) enter(CharState::CrouchUp, motions.crouchUp, false);	// 下を離したら立つ
@@ -141,23 +189,41 @@ bool Character::tryStartMove(const InputBuffer& in)
 	const int f = Facing();
 
 	// 優先順：攻撃 → ステップ → ジャンプ
-	if (in.Pressed(BtnAttack)) { enter(CharState::Attack, motions.attack,   false); return true; }
-	if (in.DoubleTap(6, f))    { enter(CharState::Step,   motions.stepFwd,  false); return true; }
-	if (in.DoubleTap(4, f))    { enter(CharState::Step,   motions.stepBack, false); return true; }
+	if (const int atk = pressedAttack(in); atk >= 0)
+	{
+		// 下（1・2・3）を入れながらなら、立ちからでもすぐしゃがみ攻撃。腰の高さが違うので 2F だけ混ぜる
+		const int d = in.Dir(f);
+		if (d == 1 || d == 2 || d == 3) { enter(CharState::CrouchAttack, motions.crouchAttack[atk], false, kBlendCrouchAttack); return true; }
+		enter(CharState::Attack, motions.standAttack[atk], false);
+		return true;
+	}
+	// 攻撃は混ぜない（0F）。構え・歩きから移る動きは kBlendMove F 混ぜる（歩きの途中の足の位置から、すっと移る）
+	if (in.DoubleTap(6, f))    { enter(CharState::Step,   motions.stepFwd,  false, kBlendMove); return true; }
+	if (in.DoubleTap(4, f))    { enter(CharState::Step,   motions.stepBack, false, kBlendMove); return true; }
 
 	switch (in.Dir(f))
 	{
-	case 8: enter(CharState::Jump, motions.jumpUp,   false); return true;
-	case 9: enter(CharState::Jump, motions.jumpFwd,  false); return true;
-	case 7: enter(CharState::Jump, motions.jumpBack, false); return true;
-	case 1: case 2: case 3: enter(CharState::CrouchDown, motions.crouchDown, false); return true;
+	case 8: enter(CharState::Jump, motions.jumpUp,   false, kBlendMove); return true;
+	case 9: enter(CharState::Jump, motions.jumpFwd,  false, kBlendMove); return true;
+	case 7: enter(CharState::Jump, motions.jumpBack, false, kBlendMove); return true;
+	case 1: case 2: case 3: enter(CharState::CrouchDown, motions.crouchDown, false, kBlendMove); return true;
 	}
 	return false;
 }
 
-void Character::enter(CharState s, const std::string& motion, bool loop)
+int Character::pressedAttack(const InputBuffer& in)
 {
-	if (Play(motion, loop)) m_state = s;	// Play が Stand に戻すので、成功したあとで上書きする
+	// 同時押しは強い技を優先する（強K → 強P → 弱K → 弱P）
+	if (in.Pressed(BtnHK)) return AtkHK;
+	if (in.Pressed(BtnHP)) return AtkHP;
+	if (in.Pressed(BtnLK)) return AtkLK;
+	if (in.Pressed(BtnLP)) return AtkLP;
+	return -1;
+}
+
+void Character::enter(CharState s, const std::string& motion, bool loop, int blendFrames)
+{
+	if (Play(motion, loop, blendFrames)) m_state = s;	// Play が Stand に戻すので、成功したあとで上書きする
 }
 
 void Character::settleCrouch(const InputBuffer& in)
@@ -177,12 +243,14 @@ void Character::updateWalk(const InputBuffer& in)
 
 	if (!want)
 	{
-		if (m_state == CharState::Walk) Play(idleName, true);	// レバーを離したら構えへ
+		if (m_state == CharState::Walk) Play(idleName, true, kBlendMove);	// レバーを離したら構えへ（足をすっと戻す）
 		return;
 	}
+	m_walkDir = (d == 6) ? 1 : -1;	// 動かす向き（applyWalk が使う）
+
 	// 向きが変わったときだけ切り替える（毎F 呼ぶと、ずっと先頭から再生し直してしまう）
 	if (m_state != CharState::Walk || m_currentName != *want)
-		enter(CharState::Walk, *want, true);
+		enter(CharState::Walk, *want, true, kBlendMove);	// 歩き出し・前後の切り替えも混ぜる
 }
 
 const char* Character::StateName(CharState s)
@@ -199,6 +267,7 @@ const char* Character::StateName(CharState s)
 	case CharState::CrouchUp:       return "立ち上がり";
 	case CharState::CrouchGuard:    return "しゃがみガード";
 	case CharState::CrouchGuardEnd: return "ガード解除";
+	case CharState::CrouchAttack:   return "しゃがみ攻撃";
 	}
 	return "?";
 }

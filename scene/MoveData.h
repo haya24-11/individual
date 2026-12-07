@@ -32,6 +32,27 @@ struct BoneTrack
 	std::vector<PoseKey> keys;			// frame の小さい順
 };
 
+// テイクが技より先に終わったとき、どうするか
+enum class CamEnd
+{
+	Return,		// すぐ対戦カメラへ戻す。技のアニメはそのまま続く
+	Hold,		// 最後の画で止めて、技が終わってから戻す
+};
+
+// 技にひもづけるカメラワーク。take が空なら「カメラなし」（通常の対戦カメラのまま）
+struct MoveCamera
+{
+	std::string character;			// CameraLibrary のキャラフォルダ
+	std::string take;				// テイク名（技フォルダは MoveData::name を使う）
+	int    startFrame   = 1;		// 技の何 F 目から流すか（1始まり）
+	int    returnFrames = 10;		// 終わったあと対戦カメラへ戻すのにかける F 数
+	bool   mirror       = true;		// 左向きのとき左右反転する
+	CamEnd endMode      = CamEnd::Return;	// テイクが先に終わったとき
+	bool   cutAtMoveEnd = true;		// 技が先に終わったとき：true＝途中で戻す / false＝最後まで流す
+
+	bool IsSet() const { return !take.empty(); }
+};
+
 // 技1つぶんのデータ。FBX のどこを、どの速さで、何フレームかけて再生し、どこに判定を出すか
 struct MoveData
 {
@@ -44,6 +65,9 @@ struct MoveData
 
 	// 姿勢の編集（アニメーションレイヤー）。素材の FBX には手を付けず、上から重ねる
 	std::vector<BoneTrack> poseLayer;
+
+	// 技のカメラワーク（無くてもよい）
+	MoveCamera camera;
 
 	BoneTrack*       FindTrack(const std::string& bone);
 	const BoneTrack* FindTrack(const std::string& bone) const;

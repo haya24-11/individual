@@ -19,6 +19,7 @@
 #include "SplineCamera.h"
 #include "FightingCamera.h"
 #include "DepthOfField.h"
+#include "MoveCameraDirector.h"
 #include "../MotionLibrary.h"
 #include "../InputBuffer.h"
 #include "../Character.h"
@@ -64,6 +65,12 @@ private:
 	FightingCamera m_fightCam;						// 格ゲー基本カメラ
 	DepthOfField   m_dof;							//被写界深度（ポストエフェクト）
 
+	// 技カメラ：技を出したとき、その技にひもづいたテイクを流す（技データ MoveLibrary/<技名>.json の camera）
+	MoveCameraDirector m_moveCam;
+	bool        m_moveCamEnabled = true;			// 技カメラを使う
+	std::string m_moveCamStatus;					// 直前に流した・流せなかった技（UI 表示用）
+	void updateMoveCameraTrigger();					// P1 の技の始まり・終わりを見て、技カメラを始める・止める
+
 
 	// 手動フリー操作（メイン画面）
 	FreeFlyCamera  m_manualFly;						// 手動フリー操作（メイン・DirectInput）
@@ -108,15 +115,6 @@ private:
 
 
 
-	// Player1 アニメーション（アッパーカット試作）
-	//std::unique_ptr<CAnimationMeshBlender> m_p1AnimMesh;	// X Bot スキンメッシュ
-	//std::unique_ptr<CAnimationData>        m_uppercutData;	// モーションFBX保持
-	//BoneCombMatrix m_p1BoneComb;		// ボーン行列定数バッstファ(b5)
-	//float m_p1AnimFrame  = 0.0f;		// 再生フレーム
-	//bool  m_p1Attacking  = false;		// 攻撃モーション再生中か
-	//int   m_uppercutFrames = 0;			// モーションの総キー数
-	//float m_animFps = 30.0f;			// 再生速度（キー/秒）
-
 	MotionLibrary m_motionLib;			// モーションの一覧と読み込み済みキャッシュ（P1・P2 で共有）
 
 	Character   m_p1;							// プレイヤー1（位置・向き・モーションをまとめて持つ）
@@ -126,6 +124,7 @@ private:
 
 	int			m_motionSelect = 0;
 	bool		m_motionSelectLoop = true;
+	int			m_attackSlot = 0;		// 技を割り当てる枠（0〜3 立ち弱P〜強K / 4〜7 しゃがみ弱P〜強K）
 
 	Character m_p2;		// プレイヤー2（位置・向き・モーションをまとめて持つ）
 

@@ -37,6 +37,17 @@ void CameraWorkEditor::Init(const Vector3& center)
 
 void CameraWorkEditor::Update(float dt)
 {
+	// F ごとの表は制御点・速度の編集にすぐ付いてくるよう毎 F 作り直す（数百 F ぶんなので軽い）
+	m_spline.BuildFrameTable();
+
+	// F を指定して見ている間は、その F の画で止める
+	if (m_scrub)
+	{
+		m_scrubFrame = std::clamp(m_scrubFrame, 0, std::max(m_spline.FrameCount() - 1, 0));
+		m_spline.SeekFrame(m_scrubFrame, m_view);
+		return;
+	}
+
 	if (m_spline.IsActive())
 	{
 		m_spline.Update(dt, m_view);
@@ -48,6 +59,49 @@ void CameraWorkEditor::Update(float dt)
 		m_view.SetLookat(m_spline.Lookat());
 		m_view.SetUP(Vector3(0, 1, 0));
 	}
+}
+
+// ================================================================ 技のカメラ
+
+bool CameraWorkEditor::LoadTake(const std::string& character, const std::string& move, const std::string& takeName, std::string* error)
+{
+	CameraTake take;
+	std::string err;
+	if (!CameraLibrary::Load(character, move, takeName, take, &err))
+	{
+		if (error) *error = err;
+		return false;
+	}
+	if (!m_spline.RestoreFrom(take, Vector3::Zero))	// 基準位置は P1 の足元（編集画面では原点）
+	{
+		if (error) *error = "制御点が4点未満のため復元できません";
+		return false;
+	}
+	ClearSelection();
+
+	// ライブラリ欄もこのテイクにしておく（そのまま「保存」すれば同じファイルへ書ける）
+	std::snprintf(m_libChar, sizeof(m_libChar), "%s", character.c_str());
+	std::snprintf(m_libMove, sizeof(m_libMove), "%s", move.c_str());
+	std::snprintf(m_libTake, sizeof(m_libTake), "%s", takeName.c_str());
+	refreshLibraryLists();
+
+	m_loadedKey = TakeKey(character, move, takeName);
+	m_libStatus = "技のテイクを読み込みました: " + m_loadedKey;
+	return true;
+}
+
+CamSample CameraWorkEditor::UpdateForMove(const MoveCamera& cam, int moveFrame, int moveEnd,
+                                          const Vector3& fightPos, const Vector3& fightLook)
+{
+	// 制御点・速度の編集にすぐ付いてくるよう、F の表は毎 F 作り直す
+	m_spline.BuildFrameTable();
+
+	const CamSample s = SampleMoveCamera(cam, m_spline.FrameCount(), moveFrame, moveEnd);
+
+	// テイクの画（赤いマーカーもこの F の位置へ）→ 段階に応じて対戦カメラへ寄せる
+	m_spline.SeekFrame(s.takeFrame, m_view);
+	ApplyMoveCameraBlend(m_view, fightPos, fightLook, s.toFight);
+	return s;
 }
 
 // ================================================================ ギズモ
@@ -235,10 +289,38 @@ void CameraWorkEditor::DrawSplineUI()
 {
 	ImGui::PushID("CameraWorkSpline");
 	if (ImGui::TreeNodeEx("再生設定##Playback", ImGuiTreeNodeFlags_DefaultOpen))      { m_spline.DrawPlaybackUI();    ImGui::TreePop(); }
+	if (ImGui::TreeNodeEx("フレーム##Frames", ImGuiTreeNodeFlags_DefaultOpen))         { drawFrameUI();                ImGui::TreePop(); }
 	if (ImGui::TreeNodeEx("曲線エディター##CurveEditor", ImGuiTreeNodeFlags_DefaultOpen)) { m_spline.DrawCurveEditorUI(); ImGui::TreePop(); }
 	if (ImGui::TreeNodeEx("速度##Speed"))                                             { m_spline.DrawSpeedUI();       ImGui::TreePop(); }
 	if (ImGui::TreeNodeEx("ロール（ダッチアングル）##Roll"))                          { m_spline.DrawRollUI();        ImGui::TreePop(); }
 	ImGui::PopID();
+}
+
+// テイクの長さ（F）と、F を指定して見る UI
+void CameraWorkEditor::drawFrameUI()
+{
+	const int count = m_spline.FrameCount();
+	ImGui::Text("テイクの長さ: %d F（%.2f 秒）", count, count / 60.0f);
+	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+	ImGui::TextWrapped("基準速度と制御点ごとの速度から、1F = 1/60 秒ずつ進めて数えています（経路 1 周ぶん）。0F が経路の先頭です。");
+	ImGui::PopStyleColor();
+
+	if (m_spline.IsActive())
+		ImGui::Text("再生中: %d F 目", m_spline.PlayFrame());
+
+	if (ImGui::Checkbox("F を指定して見る##Scrub frames", &m_scrub) && !m_scrub)
+		m_spline.SetActive(false);	// やめたときは止まったまま（「先頭から」で再生し直す）
+
+	if (m_scrub)
+	{
+		const int last = std::max(count - 1, 0);
+		ImGui::SliderInt("F##Scrub frame", &m_scrubFrame, 0, last, "%d F");
+		if (ImGui::Button("< 前##Scrub prev")) m_scrubFrame = std::max(m_scrubFrame - 1, 0);
+		ImGui::SameLine();
+		if (ImGui::Button("次 >##Scrub next")) m_scrubFrame = std::min(m_scrubFrame + 1, last);
+		ImGui::SameLine();
+		ImGui::TextDisabled("ON の間は再生しません");
+	}
 }
 
 void CameraWorkEditor::refreshLibraryLists()
@@ -307,6 +389,7 @@ void CameraWorkEditor::DrawLibraryUI(const Vector3& origin, const std::string& p
 		if (CameraLibrary::Save(take, &err))
 		{
 			m_libStatus = std::string("保存しました: ") + m_libChar + " / " + m_libMove + " / " + m_libTake + ".json";
+			m_loadedKey = TakeKey(m_libChar, m_libMove, m_libTake);	// 今の経路 ＝ このテイク
 			refreshLibraryLists();
 		}
 		else m_libStatus = "保存できません: " + err;
@@ -324,6 +407,7 @@ void CameraWorkEditor::DrawLibraryUI(const Vector3& origin, const std::string& p
 		{
 			ClearSelection();
 			m_spline.Play();	// 読み込んだ経路を先頭から流す
+			m_loadedKey = TakeKey(m_libChar, m_libMove, m_libTake);
 			m_libStatus = "読み込みました。";
 		}
 	}

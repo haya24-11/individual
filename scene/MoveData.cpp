@@ -169,6 +169,20 @@ JsonValue MoveData::ToJson() const
 		pose.Push(tr);
 	}
 	root.Set("pose", pose);
+
+	// 技のカメラワーク。無い技は書かない（今までと同じファイルのまま）
+	if (camera.IsSet())
+	{
+		JsonValue c = JsonValue::MakeObject();
+		c.Set("character",    JsonValue(camera.character));
+		c.Set("take",         JsonValue(camera.take));
+		c.Set("startFrame",   JsonValue(camera.startFrame));
+		c.Set("returnFrames", JsonValue(camera.returnFrames));
+		c.Set("mirror",       JsonValue(camera.mirror));
+		c.Set("endMode",      JsonValue(std::string(camera.endMode == CamEnd::Hold ? "hold" : "return")));
+		c.Set("cutAtMoveEnd", JsonValue(camera.cutAtMoveEnd));
+		root.Set("camera", c);
+	}
 	return root;
 }
 
@@ -218,6 +232,19 @@ bool MoveData::FromJson(const JsonValue& v)
 			for (size_t c = 0; c < 4; ++c) qv[c] = q.At(c).AsFloat(c == 3 ? 1.0f : 0.0f);
 			SetPoseKey(bone, (int)k["f"].AsNumber(1), qv);	// 並べ替えもここでされる
 		}
+	}
+	// 技のカメラワーク（無いファイル＝カメラなし。古い保存形式もそのまま読める）
+	camera = MoveCamera{};
+	if (v.Has("camera"))
+	{
+		const JsonValue& c = v["camera"];
+		camera.character    = c["character"].AsString(camera.character);
+		camera.take         = c["take"].AsString(camera.take);
+		camera.startFrame   = std::max(1, (int)c["startFrame"].AsNumber(camera.startFrame));
+		camera.returnFrames = std::max(0, (int)c["returnFrames"].AsNumber(camera.returnFrames));
+		camera.mirror       = c["mirror"].AsBool(camera.mirror);
+		camera.endMode      = (c["endMode"].AsString("return") == "hold") ? CamEnd::Hold : CamEnd::Return;
+		camera.cutAtMoveEnd = c["cutAtMoveEnd"].AsBool(camera.cutAtMoveEnd);
 	}
 	return !motion.empty();
 }

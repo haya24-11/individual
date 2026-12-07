@@ -33,6 +33,16 @@ public:
         m_blendrate = rate;
     }
 
+    // 切り替えのクロスフェード。
+    // from は切り替えた瞬間の姿勢（fromKey で止めたまま）、to は新しいモーションの toKey。
+    // rate = 0 で from の姿勢、1 で to の姿勢になる。
+    // UpdateBlended と違い、前後のモーションを別々のキー番号で読む
+    void UpdateCrossFade(
+        BoneCombMatrix& outBoneComb,
+        const aiAnimation* from, int fromKey,
+        const aiAnimation* to,   int toKey,
+        float rate);
+
 private:
 
     // ローカルポーズのブレンド

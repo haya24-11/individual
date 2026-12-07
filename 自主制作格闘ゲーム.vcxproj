@@ -157,6 +157,9 @@
     <ClInclude Include="MotionLibrary.h" />
     <ClInclude Include="scene\DepthOfField.h" />
     <ClInclude Include="scene\MotionScene.h" />
+    <ClInclude Include="scene\TitleScene.h" />
+    <ClInclude Include="scene\MoveCameraTrack.h" />
+    <ClInclude Include="scene\MoveCameraDirector.h" />
     <ClInclude Include="scene\MoveData.h" />
     <ClInclude Include="scene\Hurtbox.h" />
     <ClInclude Include="scene\FightScene.h" />
@@ -194,6 +197,7 @@
     <ClInclude Include="system\CShader.h" />
     <ClInclude Include="system\CSphereMesh.h" />
     <ClInclude Include="system\CSprite.h" />
+    <ClInclude Include="system\LoadingScreen.h" />
     <ClInclude Include="system\CStaticMesh.h" />
     <ClInclude Include="system\CStaticMeshRenderer.h" />
     <ClInclude Include="system\CTexture.h" />
@@ -240,6 +244,9 @@
     <ClCompile Include="MotionLibrary.cpp" />
     <ClCompile Include="scene\DepthOfField.cpp" />
     <ClCompile Include="scene\MotionScene.cpp" />
+    <ClCompile Include="scene\TitleScene.cpp" />
+    <ClCompile Include="scene\MoveCameraTrack.cpp" />
+    <ClCompile Include="scene\MoveCameraDirector.cpp" />
     <ClCompile Include="scene\MoveData.cpp" />
     <ClCompile Include="scene\Hurtbox.cpp" />
     <ClCompile Include="scene\FightScene.cpp" />
@@ -265,6 +272,7 @@
     <ClCompile Include="system\CPlane.cpp" />
     <ClCompile Include="system\CShader.cpp" />
     <ClCompile Include="system\CSprite.cpp" />
+    <ClCompile Include="system\LoadingScreen.cpp" />
     <ClCompile Include="system\CStaticMesh.cpp" />
     <ClCompile Include="system\CStaticMeshRenderer.cpp" />
     <ClCompile Include="system\CTexture.cpp" />

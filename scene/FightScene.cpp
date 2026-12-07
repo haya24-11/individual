@@ -8,6 +8,7 @@
 #include	"../system/CShader.h"
 #include	"../system/imgui/imgui.h"
 #include	"../system/MeshManager.h"
+#include	"../system/LoadingScreen.h"
 #include	"../system/DebugUI.h"
 #include	"../system/CStaticMesh.h"
 #include	"../system/CStaticMeshRenderer.h"
@@ -27,7 +28,8 @@
 
 namespace {
 
-	const KeyBinding kP1Keys{ DIK_W, DIK_S, DIK_A, DIK_D, DIK_J };	// 上・下・左・右・攻撃
+	// 上・下・左・右 ／ 弱P(U)・強P(I)・弱K(J)・強K(K)
+	const KeyBinding kP1Keys{ DIK_W, DIK_S, DIK_A, DIK_D, DIK_U, DIK_I, DIK_J, DIK_K };
 
 	struct Load3DInfo {
 		std::string filename;
@@ -318,6 +320,17 @@ void FightScene::drawMainToolsUI()
 			}
 			ImGui::Text("Cキー: 対戦カメラとスプラインカメラを切り替え");
 
+			// 技カメラ
+			ImGui::Separator();
+			if (ImGui::Checkbox("技カメラ（技にひもづいたテイクを流す）##Move camera", &m_moveCamEnabled) && !m_moveCamEnabled)
+				m_moveCam.Cancel();
+			if (m_moveCam.IsActive())
+				ImGui::Text("流し中: %s   %d F 目（%s）%s", m_moveCam.TakeKey().c_str(), m_moveCam.Frame(),
+					CamPhaseName(m_moveCam.Sample().phase), m_moveCam.Mirrored() ? "  左右反転" : "");
+			else
+				ImGui::TextDisabled("技を出すと、技名と同じ技データ（MoveLibrary/<技名>.json）のカメラを流します");
+			if (!m_moveCamStatus.empty()) ImGui::TextWrapped("%s", m_moveCamStatus.c_str());
+
 			ImGui::Separator();
 			ImGui::Checkbox("手動フリーカメラ（メイン画面）##Manual free-fly", &m_manualCam);
 
@@ -352,11 +365,29 @@ void FightScene::drawMainToolsUI()
 		// ---------------- デバッグ ----------------
 		if (ImGui::BeginTabItem("デバッグ##Debug"))
 		{
-			ImGui::Text("P1 入力: 方向 %d  攻撃 %s",
-				m_p1Input.Dir(m_p1.Facing()),
-				(m_p1Input.At().buttons& BtnAttack) ? "押" : "-");
+			{
+				const uint8_t b = m_p1Input.At().buttons;
+				ImGui::Text("P1 入力: 方向 %d  弱P %s  強P %s  弱K %s  強K %s",
+					m_p1Input.Dir(m_p1.Facing()),
+					(b & BtnLP) ? "押" : "-", (b & BtnHP) ? "押" : "-",
+					(b & BtnLK) ? "押" : "-", (b & BtnHK) ? "押" : "-");
+			}
 			ImGui::Text("66: %s   44: %s", m_dbgStepFwd > 0 ? "成立" : "-", m_dbgStepBack > 0 ? "成立" : "-");
 			ImGui::Text("P1 状態: %s", Character::StateName(m_p1.State()));
+
+			// 左右の入れ替え（左向きの技・技カメラの確認用）。立ち位置と向きを P1・P2 で入れ替える
+			if (ImGui::Button("P1 と P2 の左右を入れ替える##Swap sides"))
+			{
+				const Vector3 p1Pos  = m_p1.pos;
+				const float   p1Face = m_p1.faceY;
+				m_p1.Warp(m_p2.pos);	// Warp：ワープした量を歩幅と勘違いしないように、ルートの差分も取り直す
+				m_p1.faceY = m_p2.faceY;
+				m_p2.Warp(p1Pos);
+				m_p2.faceY = p1Face;
+				m_fightCam.ResetSnap();
+			}
+			ImGui::SameLine();
+			ImGui::TextDisabled("P1 は今 %s 向き", m_p1.Facing() > 0 ? "右" : "左");
 			ImGui::Separator();
 
 
@@ -453,6 +484,9 @@ void FightScene::update(uint64_t deltatime)
 	// --- Player2（構えをループ再生するだけ） ---
 	m_p2.Update();
 
+	// --- 技カメラ：P1 の技が始まった・終わったかを見る ---
+	updateMoveCameraTrigger();
+
 	// --- C キー: メインカメラを 基本 ⇔ スプライン でトグル ---
 	if (in.CheckKeyBufferTrigger(DIK_C))
 	{
@@ -475,17 +509,51 @@ void FightScene::update(uint64_t deltatime)
 		if (!m_prevManualCam)								// 手動ON開始時は現在姿勢を引き継ぐ
 			m_manualFly.AdoptFromLookAt(m_camera.GetPosition(), m_camera.GetLookat());
 		m_manualFly.Update(dt, m_camera);					// 手動フリー操作（WASD/右ドラッグ）
-		
-	}
-	else if (m_camMode == CamMode::Spline)
-	{
-		m_splineCam.Update(dt, m_camera);					// 曲線カメラ
+
+		// 手動カメラが優先。技カメラは F だけ進めて、画は書かない
+		m_moveCam.Update(m_camera.GetPosition(), m_camera.GetLookat(), nullptr);
 	}
 	else
 	{
-		m_fightCam.Update(dt, m_camera, m_p1.pos, m_p2.pos);	// 格ゲー基本カメラ
+		if (m_camMode == CamMode::Spline)
+			m_splineCam.Update(dt, m_camera);					// 曲線カメラ
+		else
+			m_fightCam.Update(dt, m_camera, m_p1.pos, m_p2.pos);	// 格ゲー基本カメラ
+
+		// 技カメラが流れていれば上書きする。対戦カメラは上で毎 F 計算しているので、
+		// 戻り先（今の対戦カメラの画）が技の間に動いてもずれない
+		m_moveCam.Update(m_camera.GetPosition(), m_camera.GetLookat(), &m_camera);
 	}
 	m_prevManualCam = m_manualCam;
+}
+
+// P1 の技の始まり・終わりを見て、技カメラを始める・止める。
+// キャラの Update の後に呼ぶ（技の 1F 目は Frame() == 1）
+void FightScene::updateMoveCameraTrigger()
+{
+	const CharState st = m_p1.State();
+	const bool attacking = (st == CharState::Attack || st == CharState::CrouchAttack);
+
+	if (attacking && m_p1.Frame() == 1)
+	{
+		// 新しい技の 1F 目。前の技のカメラがまだ技の途中なら、その技はここで終わり
+		if (m_moveCam.MoveRunning()) m_moveCam.Stop();
+		if (!m_moveCamEnabled) return;
+
+		// 技名と同じ名前の技データにカメラがあれば流す（技データの無い技は何もしない）
+		MoveData move;
+		if (!MoveLibrary::Load(m_p1.CurrentName(), move)) return;
+
+		std::string err;
+		if (m_moveCam.Start(move, m_p1.pos, m_p1.Facing(), &err))
+			m_moveCamStatus = "流しました: " + m_moveCam.TakeKey();
+		else if (!err.empty())
+			m_moveCamStatus = err;
+		return;
+	}
+
+	// 技が終わった（構え・しゃがみなどへ戻った）
+	if (!attacking && m_moveCam.MoveRunning()) m_moveCam.Stop();
 }
 
 void FightScene::draw(uint64_t deltatime)
@@ -616,6 +684,7 @@ void FightScene::drawSceneGeometry()
 	}
 }
 
+
 void FightScene::init()
 {
 	refreshLibraryLists();		// ライブラリの一覧を読み込む
@@ -647,9 +716,13 @@ void FightScene::init()
 	);
 	ShaderManager::Register<CShader>("Shader3D", std::move(shader));
 
+	// ロード画面のバー。数字は、各区切りまでにかかる時間の割合（Debug ビルドで測った値。全体 約 8 秒）
+	LoadingScreen::Progress(0.04f);
+
 	// player1 / player2 の初期モデルを読み込み
 	m_meshid  = ensureModelLoaded(m_p1Select);
 	m_meshid2 = ensureModelLoaded(m_p2Select);
+	LoadingScreen::Progress(0.32f);
 
 	// --- Player1 アニメーション（アッパーカット試作） ---
 
@@ -663,15 +736,18 @@ void FightScene::init()
 
 	// モーション一覧を取得（各 FBX の読み込みは使うときまで遅らせる）
 	m_motionLib.Scan("assets/motion");
+	LoadingScreen::Progress(0.41f);
 
 	// プレイヤー1
 	m_p1.pos   = Vector3(-150, -100, 0);	// 左側・地面 Y=-100
 	m_p1.faceY = -PI / 2.0f;				// 相手（+X方向）を向く
 	m_p1.Init(&m_motionLib, "assets/motion/X Bot.fbx", "assets/motion/");
+	LoadingScreen::Progress(0.70f);
 
 	m_p2.pos = Vector3(150, -100, 0);	// 右側・地面 Y=-100
 	m_p2.faceY = PI / 2.0f;				// 相手（-X方向）を向く
 	m_p2.Init(&m_motionLib, "assets/motion/X Bot.fbx", "assets/motion/");
+	LoadingScreen::Progress(0.97f);
 
 	// 板ポリ（床タイルの地面）を生成：大きめサイズ＋UVを繰り返してタイリング
 	const float tile = 10.0f;	// タイルを10×10回繰り返す
@@ -690,6 +766,7 @@ void FightScene::init()
 
 	// スプラインカメラ（再生専用）：既定の制御点・マーカーを生成。テイクを読み込むと置き換わる
 	m_splineCam.Init();
+	m_moveCam.Init();	// 技カメラ（技にひもづいたテイクを流す）
 
 	// 全機能を1つのウィンドウにまとめて登録する（タブ＋折りたたみ）
 	// this を渡すと、このシーンが表示中のときだけ描かれる（モーション編集シーンへ移ると隠れる）
@@ -805,9 +882,22 @@ void FightScene::drawMotionUI()
 	// 選んだモーションを役割に割り当てる
 	if (ImGui::Button("構えに設定##set idle")) { m_p1.idleName = selName; m_p1.Play(selName, true); }
 	ImGui::SameLine();
-	if (ImGui::Button("技（攻撃ボタン）に設定##set attack")) m_p1.motions.attack = selName;
-	ImGui::SameLine();
 	if (ImGui::Button("構えへ戻す##back to idle")) m_p1.Play(m_p1.idleName, true);
+
+	// 技の割り当て：立ち/しゃがみ × 弱P・強P・弱K・強K の 8 枠から選んで、今のモーションを入れる
+	static const char* kSlotNames[] = {
+		"立ち 弱P (U)", "立ち 強P (I)", "立ち 弱K (J)", "立ち 強K (K)",
+		"しゃがみ 弱P (2+U)", "しゃがみ 強P (2+I)", "しゃがみ 弱K (2+J)", "しゃがみ 強K (2+K)" };
+	ImGui::SetNextItemWidth(170.0f);
+	ImGui::Combo("##attack slot", &m_attackSlot, kSlotNames, IM_ARRAYSIZE(kSlotNames));
+	ImGui::SameLine();
+	if (ImGui::Button("技に設定##set attack"))
+	{
+		std::string& dst = (m_attackSlot < AtkCount)
+			? m_p1.motions.standAttack[m_attackSlot]
+			: m_p1.motions.crouchAttack[m_attackSlot - AtkCount];
+		dst = selName;
+	}
 
 	// 移動系のモーションを1回だけ再生する（ルートモーションで位置が進むか確かめる）
 	ImGui::SeparatorText("移動の確認###Move check");
@@ -820,13 +910,23 @@ void FightScene::drawMotionUI()
 	ImGui::SameLine();
 	if (ImGui::Button("後ろジャンプ##jump b"))      m_p1.Play("Back Jump", false);
 
-	ImGui::Checkbox("アニメの歩幅で移動する##apply root motion", &m_p1.applyRootMotion);
+	// 歩きの速さ（cm / F）。歩きはアニメに関係なくこの速さで動く
+	ImGui::SetNextItemWidth(110.0f);
+	ImGui::DragFloat("前歩き (cm/F)##walk fwd speed", &m_p1.walkFwdSpeed, 0.01f, 0.0f, 5.0f, "%.2f");
+	ImGui::SameLine();
+	ImGui::SetNextItemWidth(110.0f);
+	ImGui::DragFloat("後ろ歩き (cm/F)##walk back speed", &m_p1.walkBackSpeed, 0.01f, 0.0f, 5.0f, "%.2f");
+
+	ImGui::Checkbox("アニメの歩幅で移動する（ステップ・ジャンプ）##apply root motion", &m_p1.applyRootMotion);
 	ImGui::SameLine();
 	if (ImGui::Button("位置を戻す##reset pos")) m_p1.Warp(Vector3(-150, -100, 0));
 	ImGui::Text("プレイヤー1 の位置: (%.0f, %.0f, %.0f)", m_p1.pos.x, m_p1.pos.y, m_p1.pos.z);
 
 	ImGui::Text("構え: %s", m_p1.idleName.c_str());
-	ImGui::Text("技　: %s", m_p1.motions.attack.c_str());
+	static const char* kBtnNames[AtkCount] = { "弱P", "強P", "弱K", "強K" };
+	for (int i = 0; i < AtkCount; ++i)
+		ImGui::Text("%s: 立ち %s / しゃがみ %s", kBtnNames[i],
+			m_p1.motions.standAttack[i].c_str(), m_p1.motions.crouchAttack[i].c_str());
 	ImGui::Text("再生中: %s  キー %d / 全%d  %s",
 		m_p1.CurrentName().c_str(), m_p1.Key(), m_p1.Keys(),
 		m_p1.IsLooping() ? "(ループ)" : "(1回)");

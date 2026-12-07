@@ -2,9 +2,13 @@
 #include <array>
 #include <cstdint>
 
+// 攻撃ボタン。上段（U・I）がパンチ、下段（J・K）がキック
 enum InputButton :uint8_t
 {
-	BtnAttack=1<<0,
+	BtnLP = 1 << 0,		// 弱パンチ（U）
+	BtnHP = 1 << 1,		// 強パンチ（I）
+	BtnLK = 1 << 2,		// 弱キック（J）
+	BtnHK = 1 << 3,		// 強キック（K）
 };
 
 struct InputFrame
@@ -32,7 +36,8 @@ private:
 
 };
 
-struct KeyBinding { int up, down, left, right, attack; };
+// 上・下・左・右・弱P・強P・弱K・強K に割り当てる DIK_ キー
+struct KeyBinding { int up, down, left, right, lp, hp, lk, hk; };
 
 InputFrame ReadKeyboard(const KeyBinding& keys);
 

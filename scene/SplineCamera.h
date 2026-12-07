@@ -34,6 +34,7 @@ public:
 
 	bool     IsActive() const { return m_active; }
 	void     SetActive(bool a) { m_active = a; }
+	bool     IsLoop() const { return m_loop; }
 	void Play();		// 先頭から再生し直す（終端で止まっていても巻き戻す）
 	Vector3  CurrentPos() const { return Eval(m_t); }	// ハンドオフ用（現在のカメラ位置）
 	Vector3& Lookat() { return m_lookat; }				// ギズモ編集ターゲット
@@ -47,6 +48,20 @@ public:
 	void    BuildArcTable();			// 弧長テーブル構築
 	float   ArcLengthToU(float s) const;// 距離→u 逆引き
 	float   ArcLengthAtU(float u) const;// u→距離（ArcLengthToU の逆）
+
+	// ---- フレーム（F）で進める（技のフレームと合わせるため）----
+	// 再生（Update）と同じ式で、1F = 1/60 秒ずつ「基準速度 × 速度倍率」を足していき、
+	// 各 F の進行距離を表にする。経路 1 周ぶん（ループ OFF なら端まで）。
+	// 制御点・速度を変えたら作り直す（編集中は毎 F 呼んでよい）
+	void BuildFrameTable();
+	int  FrameCount() const { return (int)m_frameDist.size(); }	// テイクの長さ（F）。0F〜FrameCount()-1 F
+	// f F 目（0 始まり）のカメラ位置・注視点・ロール（度）。範囲外は端の F に丸める
+	void EvalAtFrame(int f, Vector3& pos, Vector3& lookat, float& rollDeg) const;
+	// f F 目の画をカメラに反映するだけ（再生位置・マーカーは変えない）。対戦画面の技カメラ用
+	void ApplyAtFrame(int f, Camera& cam) const;
+	// f F 目へ移ってカメラに反映する（再生は止める）。編集画面のコマ送り用
+	void SeekFrame(int f, Camera& cam);
+	int  PlayFrame() const { return m_playFrame; }	// 再生を始めてから何 F 進んだか（Play で 0）
 
 private:
 	// 平面(axisH, axisV)=(0:X,1:Y,2:Z) を1枚のキャンバスとして描画・編集する
@@ -73,6 +88,12 @@ private:
 	std::vector<float> m_arc;			// 累積距離テーブル
 	float m_totalLen = 0.0f;			// 経路の総距離
 	int   m_samplesPerSeg = 128;		// 1区間の分割数（32 だと速度が±2%ほど揺れる）
+
+	// フレーム表。m_frameDist[f] = f F 目の進行距離（[0] は 0、最後は経路の総距離）
+	static constexpr float kFps       = 60.0f;		// 1 秒の F 数（ゲームの更新と同じ）
+	static constexpr int   kMaxFrames = 60 * 120;	// 表の上限（2 分）。極端に遅い速度で止まらなくならないように
+	std::vector<float> m_frameDist;
+	int m_playFrame = 0;				// 再生を始めてからの F 数（表と再生が一致しているかの確認用）
 
 	// ImGui 2Dキャンバス編集用
 	float m_editViewHalf = 600.0f;		// キャンバスに映すワールド半径（±600）

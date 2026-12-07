@@ -8,6 +8,19 @@
 #include <string>
 #include <cstdio>
 
+namespace
+{
+	// 前方軸（pos → lookat）まわりに world-up を roll だけ回した up を返す（ダッチアングル）
+	Vector3 RolledUp(const Vector3& pos, const Vector3& lookat, float rollDeg)
+	{
+		Vector3 fwd = lookat - pos;
+		if (fwd.LengthSquared() <= 1e-8f) return Vector3(0, 1, 0);
+		fwd.Normalize();
+		const float rollRad = rollDeg * 0.01745329252f;	// 度→ラジアン
+		return Vector3::Transform(Vector3(0, 1, 0), Matrix4x4::CreateFromAxisAngle(fwd, rollRad));
+	}
+}
+
 // 既定の制御点をセット（原点を囲むXZ平面・高さ150・半径400の4点）
 void SplineCamera::ResetDefault()
 {
@@ -222,6 +235,7 @@ void SplineCamera::Update(float dt, Camera& cam)
 		m_measValid = false;	// 止まっている間の差分は測らない
 		return;
 	}
+	++m_playFrame;	// この Update で 1F 進む（フレーム表の何 F 目にいるか）
 
 	// 弧長テーブルを毎フレーム再構築（ギズモで制御点を編集中でも追従させるため）
 	BuildArcTable();
@@ -296,19 +310,73 @@ void SplineCamera::Update(float dt, Camera& cam)
 	m_measPrevPos = pos;
 	m_measValid   = true;
 
-	// 前方軸まわりに world-up を roll だけ回してダッチアングルを作る
-	Vector3 fwd = m_lookat - pos;
-	Vector3 up(0, 1, 0);
-	if (fwd.LengthSquared() > 1e-8f) {
-		fwd.Normalize();
-		float rollRad = RollAt(m_t) * 0.01745329252f;	// 度→ラジアン
-		Matrix4x4 rollM = Matrix4x4::CreateFromAxisAngle(fwd, rollRad);
-		up = Vector3::Transform(Vector3(0, 1, 0), rollM);
-	}
-
 	cam.SetPosition(pos);		// 位置は経路上
 	cam.SetLookat(m_lookat);	// 常に固定の注視点を見る
-	cam.SetUP(up);				// 傾いた up でダッチアングル
+	cam.SetUP(RolledUp(pos, m_lookat, RollAt(m_t)));	// 傾いた up でダッチアングル
+}
+
+// ================================================================ フレーム（F）で進める
+
+// 再生（Update の弧長パラメータ化 ON）と同じ式で、F ごとの進行距離を表にする。
+//   Update：今の位置の速度倍率で 1F 分の距離を足す → m_dist
+//   ここ  ：同じことを先頭から最後まで前もってやっておく
+// なので Play() から k 回 Update した位置と、m_frameDist[k] の位置は一致する
+void SplineCamera::BuildFrameTable()
+{
+	BuildArcTable();
+
+	m_frameDist.clear();
+	m_frameDist.push_back(0.0f);	// 0F 目は経路の先頭
+	if (m_totalLen < 1e-4f) return;	// 経路が無い・つぶれている
+
+	float dist = 0.0f;
+	while (dist < m_totalLen && (int)m_frameDist.size() < kMaxFrames)
+	{
+		const float u = ArcLengthToU(dist);			// 今いる位置の
+		dist += m_speed * SpeedAt(u) / kFps;		// 速度で 1F 分進む
+		m_frameDist.push_back(std::min(dist, m_totalLen));	// 最後の F は終点ちょうどに揃える
+	}
+}
+
+void SplineCamera::EvalAtFrame(int f, Vector3& pos, Vector3& lookat, float& rollDeg) const
+{
+	lookat = m_lookat;
+	if (m_frameDist.empty() || m_points.size() < 4)
+	{
+		pos     = Eval(0.0f);
+		rollDeg = 0.0f;
+		return;
+	}
+
+	f = std::clamp(f, 0, (int)m_frameDist.size() - 1);
+	const float u = ArcLengthToU(m_frameDist[f]);	// 距離 → u
+	pos     = Eval(u);
+	rollDeg = RollAt(u);
+}
+
+void SplineCamera::SeekFrame(int f, Camera& cam)
+{
+	if (m_frameDist.empty()) BuildFrameTable();
+	f = std::clamp(f, 0, std::max(FrameCount() - 1, 0));
+
+	// 再生は止め、赤いマーカー（m_t）もその F の位置へ動かす
+	m_active    = false;
+	m_dist      = m_frameDist.empty() ? 0.0f : m_frameDist[f];
+	m_t         = ArcLengthToU(m_dist);
+	m_playFrame = f;
+	m_measValid = false;	// 飛んだ距離を速度として測らない
+
+	ApplyAtFrame(f, cam);
+}
+
+void SplineCamera::ApplyAtFrame(int f, Camera& cam) const
+{
+	Vector3 pos, lookat;
+	float   roll = 0.0f;
+	EvalAtFrame(f, pos, lookat, roll);
+	cam.SetPosition(pos);
+	cam.SetLookat(lookat);
+	cam.SetUP(RolledUp(pos, lookat, roll));
 }
 
 void SplineCamera::DrawVisualization()
@@ -784,6 +852,7 @@ void SplineCamera::Play()
 {
 	m_dist = 0.0f;
 	m_t = 0.0f;
+	m_playFrame = 0;
 	m_active = true;
 	ResetSpeedMeasure();
 }

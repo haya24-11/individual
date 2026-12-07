@@ -17,6 +17,8 @@
 #include "MoveData.h"
 #include "Hurtbox.h"
 #include "CameraWorkEditor.h"
+#include "FightingCamera.h"
+#include "MoveCameraTrack.h"
 #include "../MotionLibrary.h"
 #include "../Character.h"
 
@@ -135,6 +137,17 @@ private:
 	CameraWorkEditor m_camWork;
 	bool m_viewCameraWork = false;		// メイン画面をスプライン視点で見る（false なら編集カメラ）
 
+	// ---- 技のカメラ（技の F に合わせてカメラワークを決める）----
+	bool           m_camSync = true;	// 技にテイクがあるとき、技の F でカメラを決める（OFF なら今までどおり自由に再生）
+	FightingCamera m_fightCam;			// 戻り先の対戦カメラ（対戦画面と同じ計算）
+	Camera         m_fightView;			// 対戦カメラの計算結果を受け取るだけ（描画には使わない）
+	CamSample      m_camSample;			// 今の F のカメラの段階（UI 表示用）
+	std::string    m_camTakeKey;		// 最後に読み込みを試みたテイク（"キャラ/技/テイク"）
+	std::string    m_camTakeError;		// 読み込めなかったときの理由
+	bool moveCameraActive() const { return m_camSync && m_move.camera.IsSet(); }
+	void syncMoveTake();				// 技のテイクが変わったら、カメラワークに読み込む
+	void updateMoveCamera(float dt);	// 技の F からカメラを決める
+
 	// ---- 相手役（P2）。カメラワークで2人の入り方を見るために構えで立たせておく ----
 	MotionLibrary m_motionLib;			// P2 のモーション（構え）の読み込み先
 	Character     m_p2;
@@ -181,6 +194,7 @@ private:
 	void refreshSavedList();
 	void drawToolsUI();
 	void drawFileUI();
+	void drawMoveCameraUI();		// この技のカメラワーク（テイク・開始F など）
 	void drawSourceUI();
 	void drawTransportUI();
 	void drawTimelineUI();

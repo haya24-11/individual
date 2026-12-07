@@ -9,6 +9,7 @@
 #include "../system/Camera.h"
 #include "../system/C3DShape.h"
 #include "SplineCamera.h"
+#include "MoveCameraTrack.h"
 
 // カメラワーク（スプラインカメラ）の編集ツール一式。モーション編集シーンが持つ。
 //   ・スプラインの編集 UI（再生設定・曲線エディター・速度・ロール）
@@ -42,12 +43,27 @@ public:
 	void DrawPreviewWindow();
 	bool previewOpen = false;
 
+	// ---- 技のカメラ（技の F に合わせてカメラを決める）----
+	// テイクをライブラリから読み込んで、編集中の経路にする（ライブラリ欄の名前もそろえる）
+	bool LoadTake(const std::string& character, const std::string& move, const std::string& take, std::string* error = nullptr);
+	// 今の経路がどのテイクか（"キャラ/技/テイク"）。LoadTake・ライブラリの保存/読み込みで変わる。空なら未保存の経路
+	const std::string& LoadedTakeKey() const { return m_loadedKey; }
+	// 技の moveFrame F 目のカメラを決める（Update の代わりに毎 F 呼ぶ）。
+	// moveEnd は技の最後の F、fightPos / fightLook は戻り先の対戦カメラの画
+	CamSample UpdateForMove(const MoveCamera& cam, int moveFrame, int moveEnd,
+	                        const Vector3& fightPos, const Vector3& fightLook);
+
 	Camera&       SplineView() { return m_view; }	// スプライン視点のカメラ
 	SplineCamera& Spline()     { return m_spline; }
 
 private:
 	SplineCamera m_spline;
 	Camera       m_view;		// スプラインが動かすカメラ
+
+	// ---- フレーム（技と合わせるための F 単位の確認）----
+	bool m_scrub      = false;	// F を指定して見る（ON の間は再生しない）
+	int  m_scrubFrame = 0;		// 見ている F（0 始まり）
+	void drawFrameUI();
 
 	// ---- ライブラリ ----
 	char m_libChar[128] = "kiyo";	// 日本語は UTF-8 で1文字3バイトなので余裕を取る
@@ -57,6 +73,7 @@ private:
 	std::vector<std::string> m_libMoves;
 	std::vector<std::string> m_libTakes;
 	std::string m_libStatus;				// 直前の操作結果
+	std::string m_loadedKey;				// 今の経路がどのテイクか（"キャラ/技/テイク"）
 	void refreshLibraryLists();
 
 	// ---- ギズモ ----
