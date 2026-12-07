@@ -393,9 +393,15 @@ void FightScene::drawMainToolsUI()
 
 			ImGui::Checkbox("当たり判定を表示##Show hitbox", &m_showHitbox);
 			ImGui::SliderFloat("線の濃さ##Hitbox alpha", &m_hitboxAlpha, 0.05f, 1.0f, "%.2f");
+			ImGui::SliderFloat("塗りの濃さ##Hitbox fill alpha", &m_hitboxFillAlpha, 0.0f, 1.0f, "%.2f");
 			ImGui::TextDisabled("緑＝やられ判定　青＝押し合い判定　（まだ判定は行っていません）");
 			ImGui::Separator();
 			ImGui::SliderFloat("壁の奥行き##Wall Z", &m_wallZ, 100.0f, 1000.0f, "%.0f");
+			ImGui::Separator();
+			ImGui::SliderFloat("ステージ端（中心から）##Stage half", &m_stageHalf, 200.0f, 1000.0f, "%.0f");
+			ImGui::SliderFloat("画面端（2人の最大の間合い）##Max separation", &m_maxSeparation, 100.0f, 1200.0f, "%.0f");
+			ImGui::Text("P1 x %.1f   P2 x %.1f   間合い %.1f", m_p1.pos.x, m_p2.pos.x, std::fabs(m_p2.pos.x - m_p1.pos.x));
+			ImGui::TextDisabled("赤＝ステージ端（当たり判定の表示が ON のとき）");
 			ImGui::Separator();
 
 			// リムライト（キャラの輪郭光）。値を変えたらその場でシェーダーへ送り直す
@@ -483,6 +489,13 @@ void FightScene::update(uint64_t deltatime)
 
 	// --- Player2（構えをループ再生するだけ） ---
 	m_p2.Update();
+
+	// --- 立ち位置：2人とも動き終わってから、画面端 → 押し合い → ステージ端 の順で直す ---
+	resolveScreenEdge();	// 離れすぎない
+	resolvePush();			// 重ならない
+	resolveStageEdge();		// ステージの外へ出ない（端で押せなかった分は相手を下げる）
+	m_prevX1 = m_p1.pos.x;	// 次の F に「離れる向きに動いた量」を求めるため
+	m_prevX2 = m_p2.pos.x;
 
 	// --- 技カメラ：P1 の技が始まった・終わったかを見る ---
 	updateMoveCameraTrigger();
@@ -669,15 +682,30 @@ void FightScene::drawSceneGeometry()
 	{
 		ShaderManager::Get<CShader>("Shader3D")->SetGPU();
 		Renderer::SetDepthEnable(false);				// 奥行きを無視して手前に重ねる
-		Renderer::SetFillMode(D3D11_FILL_WIREFRAME);	// 枠線だけ
+		Renderer::SetBlendState(BS_ALPHABLEND);			// 塗りを半透明にする
 
-		const Color green(0.1f, 1.0f, 0.1f, m_hitboxAlpha);	// やられ判定
-		const Color blue (0.2f, 0.4f, 1.0f, m_hitboxAlpha);	// 押し合い判定
+		// 1回目：中を半透明で塗る。2回目：同じ箱の枠線を上に重ねる
+		const auto drawAll = [&](float alpha)
+		{
+			const Color green(0.1f, 1.0f, 0.1f, alpha);	// やられ判定
+			const Color blue (0.2f, 0.4f, 1.0f, alpha);	// 押し合い判定
 
-		drawHurtboxes(m_p1.Mesh(), w1, m_p1.scale, green);
-		drawPushbox  (m_p1.Mesh(), w1, m_p1.scale, blue);
-		drawHurtboxes(m_p2.Mesh(), w2, m_p2.scale, green);
-		drawPushbox  (m_p2.Mesh(), w2, m_p2.scale, blue);
+			drawHurtboxes(m_p1.Mesh(), w1, m_p1.scale, green);
+			drawPushbox  (m_p1.Mesh(), w1, m_p1.scale, m_p1.PushHalf(), blue);
+			drawHurtboxes(m_p2.Mesh(), w2, m_p2.scale, green);
+			drawPushbox  (m_p2.Mesh(), w2, m_p2.scale, m_p2.PushHalf(), blue);
+
+			// ステージ端（赤い細い板）。押し合いの箱の外側がここで止まる
+			const Color red(1.0f, 0.2f, 0.2f, alpha);
+			const float floorY = -100.0f;
+			for (float x : { -m_stageHalf, m_stageHalf })
+				drawBoneBox(Vector3(x, floorY, 0.0f), Vector3(x, floorY + 300.0f, 0.0f), 2.0f, 0.0f, red);
+		};
+
+		Renderer::SetFillMode(D3D11_FILL_SOLID);		// 中を塗る
+		drawAll(m_hitboxFillAlpha);
+		Renderer::SetFillMode(D3D11_FILL_WIREFRAME);	// 枠線
+		drawAll(m_hitboxAlpha);
 
 		Renderer::SetFillMode(D3D11_FILL_SOLID);		// 通常の塗りに戻す
 		Renderer::SetDepthEnable(true);					// 深度テストを戻す
@@ -827,10 +855,76 @@ void FightScene::drawHurtboxes(const CAnimationMeshBlender* mesh,
 	}
 }
 
+// 押し合い判定。2人とも同じ平面に立っているので、X 方向だけで考える。
+// 重なった量を半分ずつ外側へ押し戻す（歩いて押すと、相手も同じ速さで下がる）。
+// ルートモーションは腰の骨の前 F との差分で動かしていて pos を見ていないので、pos.x を直接書き換えてよい
+void FightScene::resolvePush()
+{
+	const float minDist = m_p1.PushHalf() + m_p2.PushHalf();	// これより近づくと重なっている
+	const float dx      = m_p2.pos.x - m_p1.pos.x;
+	const float overlap = minDist - std::fabs(dx);
+	if (overlap <= 0.0f) return;
+
+	// P2 が P1 のどちら側にいるか。完全に同じ位置なら、P1 の向きの前に P2 がいることにする
+	const float side = (dx != 0.0f) ? (dx > 0.0f ? 1.0f : -1.0f) : (float)m_p1.Facing();
+
+	m_p1.pos.x -= side * overlap * 0.5f;
+	m_p2.pos.x += side * overlap * 0.5f;
+}
+
+// 画面端。2人が m_maxSeparation より離れたら、はみ出した分だけ近づける。
+// 戻すのは「この F に相手から離れる向きへ動いた側」。両方離れたら動いた量の割合で分ける
+// （下がっている側だけが止まり、立っている相手が引っぱられないように）
+void FightScene::resolveScreenEdge()
+{
+	const float dx     = m_p2.pos.x - m_p1.pos.x;
+	const float excess = std::fabs(dx) - m_maxSeparation;
+	if (excess <= 0.0f) return;
+
+	const float side = (dx > 0.0f) ? 1.0f : -1.0f;	// P2 が P1 のどちら側にいるか
+
+	// この F に相手から離れる向きへ動いた量（近づいた・動いていないなら 0）
+	const float out1 = std::max(-(m_p1.pos.x - m_prevX1) * side, 0.0f);
+	const float out2 = std::max( (m_p2.pos.x - m_prevX2) * side, 0.0f);
+	const float total = out1 + out2;
+	const float r1 = (total > 0.0f) ? out1 / total : 0.5f;	// P1 が受け持つ割合
+
+	m_p1.pos.x += side * excess * r1;
+	m_p2.pos.x -= side * excess * (1.0f - r1);
+}
+
+// ステージ端。押し合いの箱の外側が ±m_stageHalf を越えないように止める。
+// 端の相手を押すと、押し合いで半分ずつ動かしたうち相手の分が端で止められて、また重なる。
+// その重なりは端にいない側（押している側）を全部下げて消す
+void FightScene::resolveStageEdge()
+{
+	const float h1 = m_p1.PushHalf();
+	const float h2 = m_p2.PushHalf();
+	const auto clamp1 = [&](float x) { return std::clamp(x, -m_stageHalf + h1, m_stageHalf - h1); };
+	const auto clamp2 = [&](float x) { return std::clamp(x, -m_stageHalf + h2, m_stageHalf - h2); };
+
+	const float x1 = clamp1(m_p1.pos.x);
+	const float x2 = clamp2(m_p2.pos.x);
+	const bool  wall1 = (x1 != m_p1.pos.x);		// 端で止めた
+	const bool  wall2 = (x2 != m_p2.pos.x);
+	m_p1.pos.x = x1;
+	m_p2.pos.x = x2;
+	if (!wall1 && !wall2) return;
+
+	// 端で止めたせいで重なりが戻っていたら、端にいない側を下げる
+	const float dx      = x2 - x1;
+	const float overlap = (h1 + h2) - std::fabs(dx);
+	if (overlap <= 0.0f) return;
+
+	const float side = (dx != 0.0f) ? (dx > 0.0f ? 1.0f : -1.0f) : (float)m_p1.Facing();
+	if (wall2) m_p1.pos.x = clamp1(x1 - side * overlap);	// P2 が端：P1 を下げる
+	else       m_p2.pos.x = clamp2(x2 + side * overlap);	// P1 が端：P2 を下げる
+}
+
 // 押し合い判定。キャラの足元を基準にした縦長の箱を1個だけ置く。
 // やられ判定と違ってアニメに追従させない（技を出すたびに押し合いが変わると挙動が不安定になるため）
 void FightScene::drawPushbox(const CAnimationMeshBlender* mesh,
-	const Matrix4x4& world, float scale, const Color& col)
+	const Matrix4x4& world, float scale, float halfWidth, const Color& col)
 {
 	if (!mesh) return;
 
@@ -839,7 +933,7 @@ void FightScene::drawPushbox(const CAnimationMeshBlender* mesh,
 	head = Vector3::Transform(head, world);
 
 	const Vector3 base = world.Translation();	// 原点が足元なのでそのまま地面の高さ
-	const float   half = 26.0f * scale;			// 横幅の半分
+	const float   half = halfWidth;				// 横幅の半分（判定と同じ値）
 	const float   top  = base.y + (head.y - base.y) + 14.0f * scale;
 
 	drawBoneBox(Vector3(base.x, base.y, base.z), Vector3(base.x, top, base.z),

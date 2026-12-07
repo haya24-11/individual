@@ -95,6 +95,10 @@ public:
 	// 既定値は今の歩きモーションの歩幅に合わせてある（前：1周 26cm / 40F、後ろ：1周 22cm / 48F）ので、足が滑らない
 	float       walkFwdSpeed  = 0.65f;
 	float       walkBackSpeed = 0.46f;
+
+	// 押し合い判定の横幅の半分（ワールドの cm。scale を掛ける前）。アニメには追従させない
+	float       pushHalfWidth = 26.0f;
+	float       PushHalf() const { return pushHalfWidth * scale; }
 	MotionSet   motions;		// 状態ごとのモーション名
 
 

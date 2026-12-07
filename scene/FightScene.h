@@ -129,10 +129,21 @@ private:
 	Character m_p2;		// プレイヤー2（位置・向き・モーションをまとめて持つ）
 
 
+	// --- 立ち位置の決まり（毎 F、2人が動いた後に 画面端 → 押し合い → ステージ端 の順で直す）---
+	void resolveScreenEdge();	// 画面端：2人が m_maxSeparation より離れないようにする（離れようとした側を止める）
+	void resolvePush();			// P1・P2 の押し合い判定。重なっていたら半分ずつ外へ押し戻す
+	void resolveStageEdge();	// ステージ端：外へ出さない。端で押し戻せなかった分は相手を下げる
+
+	float m_stageHalf     = 700.0f;		// ステージ端（中心からの距離）。押し合いの箱の外側がここで止まる
+	float m_maxSeparation = 700.0f;		// 画面端（2人の足元の X の最大の距離）
+	float m_prevX1 = -150.0f;			// 前の F の P1・P2 の X（この F に相手から離れる向きへ動いた量を求める）
+	float m_prevX2 =  150.0f;
+
 	// --- 当たり判定の可視化（形を出すだけ。判定そのものはまだ行わない）---
 	bool m_showHitbox = true;		// 既定で表示（デバッグタブのチェックで消せる）
 	std::unique_ptr<Box> m_hitBox;			// 描画用に使い回す。サイズは毎回設定する
 	float m_hitboxAlpha = 1.0f;				// 線の濃さ
+	float m_hitboxFillAlpha = 0.3f;			// 中の塗りの濃さ（0 で枠だけ）
 
 	// ボーン2点を囲む長方形を1つ描く（pad は厚みの半分、planeZ は戦う平面の奥行き）
 	// 2D格闘として扱うため、箱の奥行きは持たせず planeZ 上に平らに置く
@@ -143,8 +154,9 @@ private:
 		const Matrix4x4& world, float scale, const Color& col);
 
 	// 押し合い判定（青）。足元から頭まで1個。アニメには追従させない
+	// halfWidth は横幅の半分（判定と同じ値。Character::PushHalf()）
 	void drawPushbox(const CAnimationMeshBlender* mesh,
-		const Matrix4x4& world, float scale, const Color& col);
+		const Matrix4x4& world, float scale, float halfWidth, const Color& col);
 
 
 	void drawMotionUI();
