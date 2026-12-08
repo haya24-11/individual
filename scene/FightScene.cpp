@@ -25,6 +25,7 @@
 #include	"../CameraLibrary.h"
 #include	"../system/scenemanager.h"
 #include	"Hurtbox.h"
+#include	"../Json.h"
 
 namespace {
 
@@ -358,6 +359,7 @@ void FightScene::drawMainToolsUI()
 		{
 			debugModelSelect("プレイヤー1 モデル###Player1 Model", m_p1Select, m_meshid);
 			debugModelSelect("プレイヤー2 モデル###Player2 Model", m_p2Select, m_meshid2);
+			drawButtonMovesUI();
 			drawMotionUI();
 			ImGui::EndTabItem();
 		}
@@ -384,6 +386,7 @@ void FightScene::drawMainToolsUI()
 				m_p1.faceY = m_p2.faceY;
 				m_p2.Warp(p1Pos);
 				m_p2.faceY = p1Face;
+				m_lastSide = -m_lastSide;	// 並びも反対になる
 				m_fightCam.ResetSnap();
 			}
 			ImGui::SameLine();
@@ -394,12 +397,22 @@ void FightScene::drawMainToolsUI()
 			ImGui::Checkbox("当たり判定を表示##Show hitbox", &m_showHitbox);
 			ImGui::SliderFloat("線の濃さ##Hitbox alpha", &m_hitboxAlpha, 0.05f, 1.0f, "%.2f");
 			ImGui::SliderFloat("塗りの濃さ##Hitbox fill alpha", &m_hitboxFillAlpha, 0.0f, 1.0f, "%.2f");
-			ImGui::TextDisabled("緑＝やられ判定　青＝押し合い判定　（まだ判定は行っていません）");
+			ImGui::TextDisabled("赤＝攻撃判定　緑＝やられ判定　青＝押し合い判定");
+			ImGui::Text("ヒット %d 回　ガード %d 回　直前: %s", m_hitCount, m_guardCount, m_lastHit.empty() ? "なし" : m_lastHit.c_str());
+			ImGui::Text("P2 の状態: %s", Character::StateName(m_p2.State()));
+			if (ImGui::Button("ヒット回数をリセット##reset hits")) { m_hitCount = 0; m_guardCount = 0; m_lastHit.clear(); }
+			ImGui::TextUnformatted("P2 のガード:");
+			ImGui::SameLine(); ImGui::RadioButton("しない##p2 guard none", &m_p2Guard, 0);
+			ImGui::SameLine(); ImGui::RadioButton("立ち（4）##p2 guard stand", &m_p2Guard, 1);
+			ImGui::SameLine(); ImGui::RadioButton("しゃがみ（1）##p2 guard crouch", &m_p2Guard, 2);
+			ImGui::TextDisabled("立ちガードは後ろを入れっぱなしなので、P2 は後ろへ歩きます");
 			ImGui::Separator();
 			ImGui::SliderFloat("壁の奥行き##Wall Z", &m_wallZ, 100.0f, 1000.0f, "%.0f");
 			ImGui::Separator();
-			ImGui::SliderFloat("ステージ端（中心から）##Stage half", &m_stageHalf, 200.0f, 1000.0f, "%.0f");
-			ImGui::SliderFloat("画面端（2人の最大の間合い）##Max separation", &m_maxSeparation, 100.0f, 1200.0f, "%.0f");
+			// Ctrl+クリックで打ち込んだ値も範囲内に収める（入力の途中で極端な値になって位置の計算が壊れないように）
+			ImGui::SliderFloat("ステージ端（中心から）##Stage half", &m_stageHalf, 200.0f, 1000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SliderFloat("画面端（2人の最大の間合い）##Max separation", &m_maxSeparation, 100.0f, 1200.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::Checkbox("ステージ端の壁を表示##Side walls", &m_showSideWalls);
 			ImGui::Text("P1 x %.1f   P2 x %.1f   間合い %.1f", m_p1.pos.x, m_p2.pos.x, std::fabs(m_p2.pos.x - m_p1.pos.x));
 			ImGui::TextDisabled("赤＝ステージ端（当たり判定の表示が ON のとき）");
 			ImGui::Separator();
@@ -487,16 +500,25 @@ void FightScene::update(uint64_t deltatime)
 	m_p1.Control(m_p1Input);
 	m_p1.Update();
 
-	// --- Player2（構えをループ再生するだけ） ---
+	// --- Player2（操作はまだ無い。空の入力で Control を呼び、やられが終わったら構えへ戻す） ---
+	// 確認用の「P2 のガード」：立ちなら後ろ（4）、しゃがみなら後ろ下（1）を入れっぱなしにする。後ろ＝向きの反対、下＝y -1
+	InputFrame p2In{};
+	if (m_p2Guard != 0) p2In.x = (int8_t)-m_p2.Facing();
+	if (m_p2Guard == 2) p2In.y = -1;
+	m_p2Input.Push(p2In);
+	m_p2.Control(m_p2Input);
 	m_p2.Update();
 
-	// --- 立ち位置：2人とも動き終わってから、画面端 → 押し合い → ステージ端 の順で直す ---
+	// --- 立ち位置：2人とも動き終わってから、画面端 → ステージ端 → 押し合い → ステージ端 の順で直す ---
 	resolveScreenEdge();	// 離れすぎない
-	resolvePush();			// 重ならない
-	resolveStageEdge();		// ステージの外へ出ない（端で押せなかった分は相手を下げる）
+	resolveStageEdge();		// 先に端で止める（端の相手は飛び越えさせない）
+	resolvePush();			// 重ならない（上下も重なっているときだけ）
+	resolveStageEdge();		// 押し戻しで端からはみ出した分を直す（端で押せなかった分は相手を下げる）
 	m_prevX1 = m_p1.pos.x;	// 次の F に「離れる向きに動いた量」を求めるため
 	m_prevX2 = m_p2.pos.x;
-
+	if (m_p2.pos.x != m_p1.pos.x) m_lastSide = (m_p2.pos.x > m_p1.pos.x) ? 1.0f : -1.0f;
+	resolveHits();			// 攻撃の当たり判定（立ち位置が決まってから）
+	faceEachOther();		// 地上で動きの途中でなければ相手の方を向く
 	// --- 技カメラ：P1 の技が始まった・終わったかを見る ---
 	updateMoveCameraTrigger();
 
@@ -553,9 +575,9 @@ void FightScene::updateMoveCameraTrigger()
 		if (m_moveCam.MoveRunning()) m_moveCam.Stop();
 		if (!m_moveCamEnabled) return;
 
-		// 技名と同じ名前の技データにカメラがあれば流す（技データの無い技は何もしない）
+		// 出した技の技データにカメラがあれば流す（技データの無い技は何もしない）
 		MoveData move;
-		if (!MoveLibrary::Load(m_p1.CurrentName(), move)) return;
+		if (!MoveLibrary::Load(m_p1.CurrentMove(), move)) return;
 
 		std::string err;
 		if (m_moveCam.Start(move, m_p1.pos, m_p1.Facing(), &err))
@@ -673,6 +695,16 @@ void FightScene::drawSceneGeometry()
 		const float floorY = -100.0f;
 		m_wall->Draw(Vector3(1, 1, 1), Vector3(0, 0, 0),
 			Vector3(0, floorY + m_wall->GetHeight() * 0.5f, m_wallZ));
+
+		// 左右の壁（ステージ端）。奥の壁と同じ板を Y 軸で 90 度回して、押し合いの箱が止まる ±m_stageHalf に立てる。
+		// 奥の端を奥の壁にそろえて、そこから手前へ伸ばす（カメラはいつも左右の壁の内側にいるので、手前側は映らない）
+		if (m_showSideWalls)
+		{
+			const float y = floorY + m_wall->GetHeight() * 0.5f;
+			const float z = m_wallZ - m_wall->GetWidth() * 0.5f;
+			for (float x : { -m_stageHalf, m_stageHalf })
+				m_wall->Draw(Vector3(1, 1, 1), Vector3(0, PI / 2.0f, 0), Vector3(x, y, z));
+		}
 		Renderer::DisableCulling(true);
 	}
 
@@ -689,11 +721,21 @@ void FightScene::drawSceneGeometry()
 		{
 			const Color green(0.1f, 1.0f, 0.1f, alpha);	// やられ判定
 			const Color blue (0.2f, 0.4f, 1.0f, alpha);	// 押し合い判定
+			const Color hitRed(1.0f, 0.15f, 0.15f, alpha);	// 攻撃判定
 
-			drawHurtboxes(m_p1.Mesh(), w1, m_p1.scale, green);
-			drawPushbox  (m_p1.Mesh(), w1, m_p1.scale, m_p1.PushHalf(), blue);
-			drawHurtboxes(m_p2.Mesh(), w2, m_p2.scale, green);
-			drawPushbox  (m_p2.Mesh(), w2, m_p2.scale, m_p2.PushHalf(), blue);
+			std::vector<HurtRect> rects;
+			for (const Character* c : { &m_p1, &m_p2 })
+			{
+				c->HurtRects(rects);
+				drawRects(rects, c->pos.z, green);
+				drawPushbox(*c, blue);
+			}
+			// 攻撃判定は最後に描く（深度テスト無しなので、後から描いた相手のやられ判定に隠されないように）
+			for (const Character* c : { &m_p1, &m_p2 })
+			{
+				c->HitRects(rects);
+				drawRects(rects, c->pos.z, hitRed);
+			}
 
 			// ステージ端（赤い細い板）。押し合いの箱の外側がここで止まる
 			const Color red(1.0f, 0.2f, 0.2f, alpha);
@@ -777,6 +819,10 @@ void FightScene::init()
 	m_p2.Init(&m_motionLib, "assets/motion/X Bot.fbx", "assets/motion/");
 	LoadingScreen::Progress(0.97f);
 
+	// ボタンの技：保存した割り当てがあれば使う（無ければ MotionSet の初期値のまま）
+	m_moveFiles = MoveLibrary::List();
+	loadButtonConfig();
+
 	// 板ポリ（床タイルの地面）を生成：大きめサイズ＋UVを繰り返してタイリング
 	const float tile = 10.0f;	// タイルを10×10回繰り返す
 	std::array<Vector2, 4> grounduv = {
@@ -831,45 +877,132 @@ void FightScene::drawBoneBox(const Vector3& a, const Vector3& b, float pad, floa
 		Vector3((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, planeZ)), col);
 }
 
-// やられ判定（段階3：形の確認用。当たり判定はまだ行わない）
-void FightScene::drawHurtboxes(const CAnimationMeshBlender* mesh,
-	const Matrix4x4& world, float scale, const Color& col)
+// 判定の長方形を描く。長方形は Character::HurtRects / HitRects が求めたもの（当たり判定に使うのと同じ）
+void FightScene::drawRects(const std::vector<HurtRect>& rects, float planeZ, const Color& col)
 {
-	if (!mesh || !m_hitBox) return;
-
-	// 体幹・頭・両腕・両脚を覆う箱。形はモーション編集で変えられる（HurtboxConfig.json）
-	const float planeZ = world.Translation().z;	// このキャラが戦っている平面
-	const float facing = Hurtbox::FacingOf(world);	// 向きで「前方へのずれ」の向きが変わる
-
-	for (const HurtboxDef& d : Hurtbox::Defs())
+	if (!m_hitBox) return;
+	for (const HurtRect& r : rects)
 	{
-		Vector3 a, b;
-		if (!mesh->GetBonePosition(d.from, a)) continue;
-		if (!mesh->GetBonePosition(d.to,   b)) continue;
-
-		// モデル空間 → ワールド（描画と同じ行列を通す）
-		const HurtRect r = Hurtbox::Compute(d, Vector3::Transform(a, world), Vector3::Transform(b, world), scale, facing);
-
 		m_hitBox->SetSize(std::max(r.w(), 0.1f), std::max(r.h(), 0.1f), 2.0f);	// 厚みは板として見えるだけ
 		m_hitBox->Draw(Matrix4x4::CreateTranslation(Vector3(r.cx(), r.cy(), planeZ)), col);
 	}
 }
 
-// 押し合い判定。2人とも同じ平面に立っているので、X 方向だけで考える。
+// 攻撃の当たり判定。両方向を先に調べてから反映する（同じ F に当て合ったら相打ちで両方のけぞる）
+void FightScene::resolveHits()
+{
+	const HitboxKey* p1Hit = hitConnects(m_p1, m_p2);
+	const HitboxKey* p2Hit = hitConnects(m_p2, m_p1);
+
+	// ガードできるかも、反映する前に両方決めておく（片方の反映で、もう片方の状態が変わらないように）
+	const bool p2Guards = p1Hit && m_p2.CanGuard();
+	const bool p1Guards = p2Hit && m_p1.CanGuard();
+
+	// 反映する前に、当てた技の名前と F を覚えておく（TakeHit でモーションが変わるため）
+	const auto record = [&](const char* who, const Character& atk, const HitboxKey& h, bool guarded) {
+		if (guarded) ++m_guardCount; else ++m_hitCount;
+		m_lastHit = std::string(who) + "  " + atk.CurrentMove() + "  " + std::to_string(atk.Frame()) + "F  → "
+		          + (guarded ? std::string("ガード") : h.hitMotion.empty() ? std::string("立ちやられ") : h.hitMotion);
+	};
+	if (p1Hit) record("P1 → P2", m_p1, *p1Hit, p2Guards);
+	if (p2Hit) record("P2 → P1", m_p2, *p2Hit, p1Guards);
+
+	// ガードされても、その技はもう当たったことにする（1技1回）。
+	// やられモーションは、当てた判定が決めたもの（空なら受けた側の既定の立ちやられ）
+	if (p1Hit) { m_p1.MarkHit(); if (p2Guards) m_p2.Guard(); else m_p2.TakeHit(p1Hit->hitMotion); }
+	if (p2Hit) { m_p2.MarkHit(); if (p1Guards) m_p1.Guard(); else m_p1.TakeHit(p2Hit->hitMotion); }
+}
+
+// atk の攻撃判定のどれかが、def のやられ判定のどれかに重なっているか。
+// 重なりは押し合いと同じく system の CollisionAABB で調べる（2D なので Z は全員同じ幅にして必ず重ねる）
+const HitboxKey* FightScene::hitConnects(const Character& atk, const Character& def) const
+{
+	if (!atk.CanHit()) return nullptr;
+
+	std::vector<HurtRect> hits, hurts;
+	std::vector<const HitboxKey*> keys;
+	atk.HitRects(hits, &keys);
+	if (hits.empty()) return nullptr;
+	def.HurtRects(hurts);
+
+	namespace Col = GM31::GE::Collision;	// C3DShape.h の Segment と衝突しないよう別名で修飾
+	const auto toBox = [](const HurtRect& r) {
+		Col::BoundingBoxAABB b{};
+		b.min = Vector3(r.x0, r.y0, -Character::kBoxHalfZ);
+		b.max = Vector3(r.x1, r.y1,  Character::kBoxHalfZ);
+		return b;
+	};
+	// 同じ F に判定が複数出ていたら、先に並んでいる判定を優先する
+	for (size_t i = 0; i < hits.size(); ++i)
+		for (const HurtRect& u : hurts)
+			if (Col::CollisionAABB(toBox(hits[i]), toBox(u))) return keys[i];
+	return nullptr;
+}
+
+// 押し合い判定。2人とも同じ平面に立っているので、X 方向で重なりを測る。
+// 上下が重なっていなければ押さない（ジャンプで相手の上を越えられるように）。
 // 重なった量を半分ずつ外側へ押し戻す（歩いて押すと、相手も同じ速さで下がる）。
 // ルートモーションは腰の骨の前 F との差分で動かしていて pos を見ていないので、pos.x を直接書き換えてよい
 void FightScene::resolvePush()
 {
-	const float minDist = m_p1.PushHalf() + m_p2.PushHalf();	// これより近づくと重なっている
-	const float dx      = m_p2.pos.x - m_p1.pos.x;
-	const float overlap = minDist - std::fabs(dx);
+	const float overlap = pushOverlapX();	// 箱どうしの食い込み量（当たっていなければ 0）
 	if (overlap <= 0.0f) return;
+	const float dx = m_p2.pos.x - m_p1.pos.x;
 
-	// P2 が P1 のどちら側にいるか。完全に同じ位置なら、P1 の向きの前に P2 がいることにする
-	const float side = (dx != 0.0f) ? (dx > 0.0f ? 1.0f : -1.0f) : (float)m_p1.Facing();
+	// P2 が P1 のどちら側にいるか。完全に同じ位置なら、直前までの並びで分ける
+	const float side = pushSide(dx);
 
 	m_p1.pos.x -= side * overlap * 0.5f;
 	m_p2.pos.x += side * overlap * 0.5f;
+}
+
+// 押し合いの箱どうしの X の食い込み量。当たっていなければ 0
+// 当たったかどうかは system の CollisionAABB で調べる。CollisionAABB は触れているだけでも true になるので、
+// 上下の重なりが 0 より大きいときだけ押す（飛び越えで足と頭がちょうど同じ高さのときは押さない）
+float FightScene::pushOverlapX() const
+{
+	namespace Col = GM31::GE::Collision;	// C3DShape.h の Segment と衝突しないよう別名で修飾
+	const Col::BoundingBoxAABB a = m_p1.PushBox();
+	const Col::BoundingBoxAABB b = m_p2.PushBox();
+	if (!Col::CollisionAABB(a, b)) return 0.0f;
+
+	const float overlapX = std::min(a.max.x, b.max.x) - std::max(a.min.x, b.min.x);
+	const float overlapY = std::min(a.max.y, b.max.y) - std::max(a.min.y, b.min.y);
+	if (overlapY <= 0.0f) return 0.0f;
+	return std::max(overlapX, 0.0f);
+}
+
+// ステージ端でこのキャラが動ける範囲（足元の X）。otherSide は相手がどちら側にいるか（右 +1 / 左 -1）
+void FightScene::stageLimits(const Character& self, const Character& other, float otherSide, float& lo, float& hi) const
+{
+	const float hs = self.PushHalf();
+	const float ho = other.PushHalf();
+	lo = -m_stageHalf + hs;
+	hi =  m_stageHalf - hs;
+
+	// 相手の向こう（壁との間）に自分の箱が入らないなら、相手の X より向こうへは出さない。
+	// 端の相手を飛び越えても相手と同じ X で止まり、着地すると手前に降りる（端では越えられない）
+	const float need = hs * 2.0f;
+	if (otherSide > 0.0f && (m_stageHalf - (other.pos.x + ho)) < need) hi = std::min(hi, other.pos.x);
+	if (otherSide < 0.0f && ((other.pos.x - ho) + m_stageHalf) < need) lo = std::max(lo, other.pos.x);
+
+	// 念のため：範囲が逆転したら（ステージが箱より狭いなど）1点にする。std::clamp は lo > hi だと止まる
+	if (lo > hi) lo = hi = (lo + hi) * 0.5f;
+}
+
+// 相手の方を向く。地上で、動きの途中でないときだけ（技やジャンプの途中で向きが変わらないように）
+void FightScene::faceEachOther()
+{
+	const auto canTurn = [](CharState s) {
+		return s == CharState::Stand || s == CharState::Walk ||
+		       s == CharState::Crouch || s == CharState::CrouchGuard || s == CharState::StandGuard;
+	};
+	const auto face = [&](Character& c, const Character& other) {
+		if (!canTurn(c.State()) || c.pos.x == other.pos.x) return;
+		c.faceY = (other.pos.x > c.pos.x) ? -PI / 2.0f : PI / 2.0f;	// 右向き = -PI/2
+	};
+	face(m_p1, m_p2);
+	face(m_p2, m_p1);
 }
 
 // 画面端。2人が m_maxSeparation より離れたら、はみ出した分だけ近づける。
@@ -893,51 +1026,43 @@ void FightScene::resolveScreenEdge()
 	m_p2.pos.x -= side * excess * (1.0f - r1);
 }
 
-// ステージ端。押し合いの箱の外側が ±m_stageHalf を越えないように止める。
+// ステージ端。押し合いの箱の外側が ±m_stageHalf を越えないように止める（端の相手の向こうへも出さない）。
 // 端の相手を押すと、押し合いで半分ずつ動かしたうち相手の分が端で止められて、また重なる。
 // その重なりは端にいない側（押している側）を全部下げて消す
 void FightScene::resolveStageEdge()
 {
-	const float h1 = m_p1.PushHalf();
-	const float h2 = m_p2.PushHalf();
-	const auto clamp1 = [&](float x) { return std::clamp(x, -m_stageHalf + h1, m_stageHalf - h1); };
-	const auto clamp2 = [&](float x) { return std::clamp(x, -m_stageHalf + h2, m_stageHalf - h2); };
+	float lo1, hi1, lo2, hi2;
+	stageLimits(m_p1, m_p2,  m_lastSide, lo1, hi1);
+	stageLimits(m_p2, m_p1, -m_lastSide, lo2, hi2);
 
-	const float x1 = clamp1(m_p1.pos.x);
-	const float x2 = clamp2(m_p2.pos.x);
+	const float x1 = std::clamp(m_p1.pos.x, lo1, hi1);
+	const float x2 = std::clamp(m_p2.pos.x, lo2, hi2);
 	const bool  wall1 = (x1 != m_p1.pos.x);		// 端で止めた
 	const bool  wall2 = (x2 != m_p2.pos.x);
 	m_p1.pos.x = x1;
 	m_p2.pos.x = x2;
 	if (!wall1 && !wall2) return;
 
-	// 端で止めたせいで重なりが戻っていたら、端にいない側を下げる
-	const float dx      = x2 - x1;
-	const float overlap = (h1 + h2) - std::fabs(dx);
+	// 端で止めたせいで重なりが戻っていたら、端にいない側を下げる（飛び越え中＝上下が重なっていないときは何もしない）
+	const float overlap = pushOverlapX();
 	if (overlap <= 0.0f) return;
+	const float dx = x2 - x1;
 
-	const float side = (dx != 0.0f) ? (dx > 0.0f ? 1.0f : -1.0f) : (float)m_p1.Facing();
-	if (wall2) m_p1.pos.x = clamp1(x1 - side * overlap);	// P2 が端：P1 を下げる
-	else       m_p2.pos.x = clamp2(x2 + side * overlap);	// P1 が端：P2 を下げる
+	const float side = pushSide(dx);
+	if (wall2) m_p1.pos.x = std::clamp(x1 - side * overlap, lo1, hi1);	// P2 が端：P1 を下げる
+	else       m_p2.pos.x = std::clamp(x2 + side * overlap, lo2, hi2);	// P1 が端：P2 を下げる
 }
 
-// 押し合い判定。キャラの足元を基準にした縦長の箱を1個だけ置く。
-// やられ判定と違ってアニメに追従させない（技を出すたびに押し合いが変わると挙動が不安定になるため）
-void FightScene::drawPushbox(const CAnimationMeshBlender* mesh,
-	const Matrix4x4& world, float scale, float halfWidth, const Color& col)
+// 押し合い判定（青）。判定と同じ箱を描く（地上は足元から pushHeight、空中は足首から頭）
+void FightScene::drawPushbox(const Character& c, const Color& col)
 {
-	if (!mesh) return;
-
-	Vector3 head;
-	if (!mesh->GetBonePosition("mixamorig:Head", head)) return;
-	head = Vector3::Transform(head, world);
-
-	const Vector3 base = world.Translation();	// 原点が足元なのでそのまま地面の高さ
-	const float   half = halfWidth;				// 横幅の半分（判定と同じ値）
-	const float   top  = base.y + (head.y - base.y) + 14.0f * scale;
-
-	drawBoneBox(Vector3(base.x, base.y, base.z), Vector3(base.x, top, base.z),
-		half, base.z, col);
+	if (!m_hitBox) return;
+	// 判定に使う AABB をそのまま描く（Z の幅も判定と同じ ±kBoxHalfZ）
+	const GM31::GE::Collision::BoundingBoxAABB box = c.PushBox();
+	const Vector3 size   = box.max - box.min;
+	const Vector3 center = (box.min + box.max) * 0.5f;
+	m_hitBox->SetSize(size.x, std::max(size.y, 0.1f), size.z);
+	m_hitBox->Draw(Matrix4x4::CreateTranslation(Vector3(center.x, center.y, c.pos.z)), col);
 }
 
 
@@ -1024,6 +1149,117 @@ void FightScene::drawMotionUI()
 	ImGui::Text("再生中: %s  キー %d / 全%d  %s",
 		m_p1.CurrentName().c_str(), m_p1.Key(), m_p1.Keys(),
 		m_p1.IsLooping() ? "(ループ)" : "(1回)");
+}
+
+// ---------------- ボタンの技（ButtonConfig.json）----------------
+namespace
+{
+	const char* kButtonConfigFile = "ButtonConfig.json";
+}
+
+// 保存した割り当てを P1・P2 に入れる。ファイルが無い・読めないときは何も変えない
+bool FightScene::loadButtonConfig(std::string* error)
+{
+	std::ifstream ifs(kButtonConfigFile, std::ios::binary);
+	if (!ifs) { if (error) *error = "ButtonConfig.json がありません（初期値のまま）"; return false; }
+
+	const std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+	JsonValue root;
+	std::string perr;
+	if (!JsonValue::Parse(text, root, &perr)) { if (error) *error = "JSONとして読めません: " + perr; return false; }
+
+	// "stand" / "crouch" は 弱P・強P・弱K・強K の順の配列。空や足りない所は今のまま
+	const auto apply = [&](const JsonValue& arr, bool crouch) {
+		for (size_t i = 0; i < arr.Size() && i < (size_t)AtkCount; ++i)
+		{
+			const std::string name = arr.At(i).AsString("");
+			if (name.empty()) continue;
+			for (Character* c : { &m_p1, &m_p2 })
+				(crouch ? c->motions.crouchAttack : c->motions.standAttack)[i] = name;
+		}
+	};
+	apply(root["stand"],  false);
+	apply(root["crouch"], true);
+	return true;
+}
+
+bool FightScene::saveButtonConfig(std::string* error) const
+{
+	JsonValue stand  = JsonValue::MakeArray();
+	JsonValue crouch = JsonValue::MakeArray();
+	for (int i = 0; i < AtkCount; ++i)
+	{
+		stand.Push(JsonValue(m_p1.motions.standAttack[i]));
+		crouch.Push(JsonValue(m_p1.motions.crouchAttack[i]));
+	}
+	JsonValue root = JsonValue::MakeObject();
+	root.Set("version", JsonValue(1));
+	root.Set("stand",  stand);		// 弱P・強P・弱K・強K の順
+	root.Set("crouch", crouch);
+
+	std::ofstream ofs(kButtonConfigFile, std::ios::binary);
+	if (!ofs) { if (error) *error = "ファイルを開けません"; return false; }
+	const std::string text = root.Dump(2);
+	ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+	if (!ofs) { if (error) *error = "書き込みに失敗しました"; return false; }
+	return true;
+}
+
+// 立ち/しゃがみ × 4 ボタンに、MoveLibrary の技を選んで入れる。P1・P2 に同じものを入れる
+void FightScene::drawButtonMovesUI()
+{
+	ImGui::SeparatorText("ボタンの技###Button moves");
+	ImGui::TextDisabled("モーション編集で保存した技（MoveLibrary）をボタンに割り当てます（P1・P2 共通）");
+
+	static const char* kRowNames[2] = { "立ち", "しゃがみ" };
+	static const char* kBtnNames[AtkCount] = { "弱P (U)", "強P (I)", "弱K (J)", "強K (K)" };
+	for (int row = 0; row < 2; ++row)
+	{
+		for (int b = 0; b < AtkCount; ++b)
+		{
+			const std::string cur = (row == 0) ? m_p1.motions.standAttack[b] : m_p1.motions.crouchAttack[b];
+			// 技データが無い名前は、同じ名前のモーションをそのまま出す（判定なし）
+			const bool hasData = std::find(m_moveFiles.begin(), m_moveFiles.end(), cur) != m_moveFiles.end();
+			const std::string preview = hasData ? cur : cur + "  （技データなし）";
+
+			char label[64];
+			snprintf(label, sizeof(label), "%s %s##button move %d %d", kRowNames[row], kBtnNames[b], row, b);
+			ImGui::SetNextItemWidth(230.0f);
+			if (ImGui::BeginCombo(label, preview.c_str()))
+			{
+				for (const std::string& name : m_moveFiles)
+				{
+					if (!ImGui::Selectable(name.c_str(), name == cur)) continue;
+					for (Character* c : { &m_p1, &m_p2 })
+						((row == 0) ? c->motions.standAttack : c->motions.crouchAttack)[b] = name;
+				}
+				if (m_moveFiles.empty()) ImGui::TextDisabled("MoveLibrary に技がありません");
+				ImGui::EndCombo();
+			}
+		}
+	}
+
+	if (ImGui::Button("保存##button moves save"))
+	{
+		std::string err;
+		m_buttonStatus = saveButtonConfig(&err) ? "保存しました: ButtonConfig.json" : "保存できません: " + err;
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("ファイルから読み直す##button moves load"))
+	{
+		std::string err;
+		m_buttonStatus = loadButtonConfig(&err) ? "読み直しました: ButtonConfig.json" : err;
+	}
+	ImGui::SameLine();
+	// モーション編集で技を保存し直したら押す（一覧と、キャラが覚えている技データを読み直す）
+	if (ImGui::Button("技の一覧と技データを読み直す##button moves refresh"))
+	{
+		m_moveFiles = MoveLibrary::List();
+		m_p1.ReloadMoves();
+		m_p2.ReloadMoves();
+		m_buttonStatus = "技を読み直しました（" + std::to_string(m_moveFiles.size()) + " 個）";
+	}
+	if (!m_buttonStatus.empty()) ImGui::TextWrapped("%s", m_buttonStatus.c_str());
 }
 
 // フォルダを走査して一覧のキャッシュを更新する。

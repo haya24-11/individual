@@ -56,6 +56,7 @@ private:
 	// 奥の壁（地面と同じ床タイル）。キャラの奥側（+Z）に立てる
 	std::unique_ptr<CSprite> m_wall;
 	float m_wallZ = 600.0f;		// 壁の奥行き位置（キャラは Z=0 に立っている）
+	bool  m_showSideWalls = true;	// 左右の壁（ステージ端 ±m_stageHalf）を描く。板は m_wall を回して使い回す
 
 	// カメラ（メイン: 格ゲー基本⇔スプライン）
 	// カメラワーク（スプライン）の編集はモーション編集シーンで行う。ここでは保存したテイクを読み込んで再生するだけ
@@ -127,17 +128,37 @@ private:
 	int			m_attackSlot = 0;		// 技を割り当てる枠（0〜3 立ち弱P〜強K / 4〜7 しゃがみ弱P〜強K）
 
 	Character m_p2;		// プレイヤー2（位置・向き・モーションをまとめて持つ）
+	InputBuffer m_p2Input;	// P2 の入力（今は毎 F 空。やられが終わったら構えへ戻すために Control を呼ぶ）
+
+	// --- 攻撃の当たり判定（立ち位置を直した後に調べる）---
+	// 攻撃判定（赤）とやられ判定（緑）が重なったら、攻撃側は「当てた」、受けた側はのけぞる。1つの技は1回だけ当たる
+	void resolveHits();
+	// atk の攻撃判定が def のやられ判定に重なっていれば、当たった判定（やられモーションを持つ）を返す。当たらなければ nullptr
+	const HitboxKey* hitConnects(const Character& atk, const Character& def) const;
+	int         m_hitCount = 0;		// ヒットした回数（確認用）
+	int         m_guardCount = 0;	// ガードされた回数（確認用）
+	int         m_p2Guard = 0;		// 確認用：P2 のレバー。0＝何もしない / 1＝4（後ろ＝立ちガード）/ 2＝1（後ろ下＝しゃがみガード）を入れっぱなし
+	std::string m_lastHit;			// 直前のヒット（「P1 → P2  Stand Jab 3F」のように表示する）
 
 
-	// --- 立ち位置の決まり（毎 F、2人が動いた後に 画面端 → 押し合い → ステージ端 の順で直す）---
+	// --- 立ち位置の決まり（毎 F、2人が動いた後に 画面端 → ステージ端 → 押し合い → ステージ端 の順で直す）---
 	void resolveScreenEdge();	// 画面端：2人が m_maxSeparation より離れないようにする（離れようとした側を止める）
-	void resolvePush();			// P1・P2 の押し合い判定。重なっていたら半分ずつ外へ押し戻す
+	void resolvePush();			// P1・P2 の押し合い判定。上下も重なっていたら半分ずつ外へ押し戻す
 	void resolveStageEdge();	// ステージ端：外へ出さない。端で押し戻せなかった分は相手を下げる
+	void faceEachOther();		// 地上で動きの途中でなければ、相手の方を向く
 
 	float m_stageHalf     = 700.0f;		// ステージ端（中心からの距離）。押し合いの箱の外側がここで止まる
 	float m_maxSeparation = 700.0f;		// 画面端（2人の足元の X の最大の距離）
 	float m_prevX1 = -150.0f;			// 前の F の P1・P2 の X（この F に相手から離れる向きへ動いた量を求める）
 	float m_prevX2 =  150.0f;
+
+	float m_lastSide = 1.0f;	// 最後に分かっていた並び（P2 が P1 の右なら +1）。2人が同じ X になったときに使う
+	float pushSide(float dx) const { return (dx > 0.0f) ? 1.0f : (dx < 0.0f) ? -1.0f : m_lastSide; }
+	// 押し合いの箱どうしの X の食い込み量。CollisionAABB（system）で当たっていなければ 0。
+	// 触れているだけ・上下が重なっていない（飛び越え中）ときも 0
+	float pushOverlapX() const;
+	// ステージ端でこのキャラが動ける範囲。otherSide は相手がどちら側にいるか（右 +1 / 左 -1）
+	void  stageLimits(const Character& self, const Character& other, float otherSide, float& lo, float& hi) const;
 
 	// --- 当たり判定の可視化（形を出すだけ。判定そのものはまだ行わない）---
 	bool m_showHitbox = true;		// 既定で表示（デバッグタブのチェックで消せる）
@@ -149,17 +170,22 @@ private:
 	// 2D格闘として扱うため、箱の奥行きは持たせず planeZ 上に平らに置く
 	void drawBoneBox(const Vector3& a, const Vector3& b, float pad, float planeZ, const Color& col);
 
-	// やられ判定（緑）。world は描画に使うのと同じ行列、scale はその拡大率
-	void drawHurtboxes(const CAnimationMeshBlender* mesh,
-		const Matrix4x4& world, float scale, const Color& col);
+	// 判定の長方形を並べて描く（やられ判定は緑、攻撃判定は赤）。当たり判定と同じ長方形をそのまま描く
+	void drawRects(const std::vector<HurtRect>& rects, float planeZ, const Color& col);
 
-	// 押し合い判定（青）。足元から頭まで1個。アニメには追従させない
-	// halfWidth は横幅の半分（判定と同じ値。Character::PushHalf()）
-	void drawPushbox(const CAnimationMeshBlender* mesh,
-		const Matrix4x4& world, float scale, float halfWidth, const Color& col);
+	// 押し合い判定（青）。判定と同じ箱を描く（地上は足元から pushHeight、空中は足首から頭）
+	void drawPushbox(const Character& c, const Color& col);
 
 
 	void drawMotionUI();
+
+	// --- ボタンの技（立ち/しゃがみ × 弱P・強P・弱K・強K に、MoveLibrary の技を割り当てる）---
+	// 割り当ては ButtonConfig.json に保存し、起動時に読む。P1・P2 共通
+	std::vector<std::string> m_moveFiles;	// MoveLibrary にある技の名前（選ぶ一覧）
+	std::string m_buttonStatus;				// 保存・読み込みの結果
+	bool loadButtonConfig(std::string* error = nullptr);
+	bool saveButtonConfig(std::string* error = nullptr) const;
+	void drawButtonMovesUI();
 
 };
 

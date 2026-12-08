@@ -15,6 +15,7 @@ struct HitboxKey
 	float       offY  = 0.0f;	// 基準からのずれ。+Y が上
 	float       w     = 40.0f;	// 横幅
 	float       h     = 40.0f;	// 高さ
+	std::string hitMotion;		// 当たった相手が再生するやられモーション（FBX 名・拡張子なし）。空なら相手の既定の立ちやられ
 };
 
 // 姿勢のキー1個。素材の回転に「上乗せ」する回転を、技のフレームに置く

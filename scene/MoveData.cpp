@@ -144,6 +144,7 @@ JsonValue MoveData::ToJson() const
 		o.Set("offY",  JsonValue(h.offY));
 		o.Set("w",     JsonValue(h.w));
 		o.Set("h",     JsonValue(h.h));
+		if (!h.hitMotion.empty()) o.Set("hitMotion", JsonValue(h.hitMotion));	// 既定（空）のときは書かない
 		arr.Push(o);
 	}
 	root.Set("hitboxes", arr);
@@ -209,6 +210,7 @@ bool MoveData::FromJson(const JsonValue& v)
 		h.offY  = o["offY"].AsFloat(h.offY);
 		h.w     = o["w"].AsFloat(h.w);
 		h.h     = o["h"].AsFloat(h.h);
+		h.hitMotion = o["hitMotion"].AsString(h.hitMotion);	// 無いファイル＝既定の立ちやられ
 		hitboxes.push_back(h);
 	}
 

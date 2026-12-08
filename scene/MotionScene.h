@@ -67,6 +67,8 @@ private:
 	bool  m_loop     = true;
 	float m_playRate = 1.0f;		// スロー再生の倍率
 	int   m_selHitbox = -1;			// 選んでいる攻撃判定（-1 で無し）
+	int   m_hbAutoFrame = -1;		// 攻撃判定を自動で選んだフレーム（変わったら選び直す）
+	bool  m_hbOnlyCurrent = false;	// 攻撃判定の一覧を、今のフレームに出ているものだけにする
 
 	int   m_repeatDir   = 0;		// ←→ を押しっぱなしにしたときの連続コマ送り
 	float m_repeatTimer = 0.0f;
@@ -74,6 +76,7 @@ private:
 	int  totalFrames() const { return m_move.TotalFrames(m_keysPerSec); }
 	int  currentFrame() const;
 	void setFrame(int frame);		// 再生を止めてそのフレームへ
+	void autoSelectHitbox();		// フレームが変わったら、そのフレームに出ている攻撃判定を選ぶ
 	void togglePlay();
 	void handleKeys(float dt);
 	void applyPose();				// 今のフレームの姿勢をメッシュとルート移動へ反映する

@@ -276,6 +276,33 @@ void MotionScene::setFrame(int frame)
 	m_frame   = (float)std::clamp(frame, 1, totalFrames());
 }
 
+// フレームが変わったら、そのフレームに出ている攻撃判定を選ぶ（1F ずつ判定を作るとき、毎回選び直さなくて済むように）
+// 選んでいる判定がそのフレームにも出ているならそのまま。出ている判定が無ければ選択は変えない
+void MotionScene::autoSelectHitbox()
+{
+	if (m_playing || m_boxDrag) return;
+	const int f = currentFrame();
+	if (f == m_hbAutoFrame) return;
+	m_hbAutoFrame = f;
+
+	const int n = (int)m_move.hitboxes.size();
+	const auto covers = [&](int i) {
+		return i >= 0 && i < n && f >= m_move.hitboxes[i].begin && f <= m_move.hitboxes[i].end;
+	};
+	if (covers(m_selHitbox)) return;
+
+	// 出ている判定のうち、今選んでいる判定と同じボーンのものを優先する（手の判定を追っているなら手の判定へ）
+	const std::string bone = (m_selHitbox >= 0 && m_selHitbox < n) ? m_move.hitboxes[m_selHitbox].bone : std::string();
+	int pick = -1;
+	for (int i = 0; i < n; ++i)
+	{
+		if (!covers(i)) continue;
+		if (pick < 0) pick = i;
+		if (m_move.hitboxes[i].bone == bone) { pick = i; break; }
+	}
+	if (pick >= 0) m_selHitbox = pick;
+}
+
 void MotionScene::togglePlay()
 {
 	// 最後まで行って止まっているときは、先頭から流し直す
@@ -355,6 +382,7 @@ void MotionScene::update(uint64_t deltatime)
 		}
 	}
 
+	autoSelectHitbox();
 	applyPose();
 
 	// 相手役（構えをループ）とカメラワークの再生
@@ -462,7 +490,9 @@ Vector3 MotionScene::hitboxCenter(const HitboxKey& h, const Matrix4x4& world) co
 	Vector3 bonePos;
 	if (!h.bone.empty() && m_mesh && m_mesh->GetBonePosition(h.bone, bonePos))
 		base = Vector3::Transform(bonePos, world);
-	return Vector3(base.x + h.offX, base.y + h.offY, world.Translation().z);
+	// 対戦画面と同じ式で求める（ここは右向き固定・拡大率 1）
+	const HurtRect r = Hurtbox::HitRect(h, base, 1.0f, Hurtbox::FacingOf(world));
+	return Vector3(r.cx(), r.cy(), world.Translation().z);
 }
 
 // 戦う平面（XY）に平らな箱を置く。対戦画面の判定表示と同じ考え方
@@ -970,6 +1000,7 @@ void MotionScene::drawTimelineUI()
 		m_timelineScrub = !(row >= 0 && row < rows);
 		if (!m_timelineScrub) m_selHitbox = row;
 		setFrame(mouseFrame);
+		if (!m_timelineScrub) m_hbAutoFrame = currentFrame();	// 行をクリックして選んだ判定を、自動選択で上書きしない
 	}
 	if (ImGui::IsItemActive() && m_timelineScrub) setFrame(mouseFrame);
 	if (!ImGui::IsItemActive()) m_timelineScrub = false;
@@ -1129,17 +1160,62 @@ void MotionScene::drawHitboxUI()
 	}
 	ImGui::EndDisabled();
 
-	// 一覧
+	// 1F ずつ判定を作るための道具
+	// 次のFへ複製：選んでいる判定を「終了F＋1」に 1F だけ置き、そのフレームへ移動して選ぶ
+	const bool canNext = hasSel && m_move.hitboxes[m_selHitbox].end < total;
+	ImGui::BeginDisabled(!canNext);
+	if (ImGui::Button("次のFへ複製 →##hb next"))
+	{
+		pushUndo();
+		HitboxKey n = m_move.hitboxes[m_selHitbox];
+		n.begin = n.end = n.end + 1;
+		m_move.hitboxes.insert(m_move.hitboxes.begin() + m_selHitbox + 1, n);	// 一覧で元の判定のすぐ下に並べる
+		++m_selHitbox;
+		setFrame(n.begin);
+		m_hbAutoFrame = n.begin;
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	// 1Fずつに分ける：範囲の判定（例 5〜8F）を、同じ中身の 1F の判定（5F・6F・7F・8F）に分ける
+	const bool canSplit = hasSel && m_move.hitboxes[m_selHitbox].end > m_move.hitboxes[m_selHitbox].begin;
+	ImGui::BeginDisabled(!canSplit);
+	if (ImGui::Button("1Fずつに分ける##hb split"))
+	{
+		pushUndo();
+		const HitboxKey src = m_move.hitboxes[m_selHitbox];
+		std::vector<HitboxKey> parts;
+		for (int f = src.begin; f <= src.end; ++f)
+		{
+			HitboxKey p = src;
+			p.begin = p.end = f;
+			parts.push_back(p);
+		}
+		m_move.hitboxes.erase(m_move.hitboxes.begin() + m_selHitbox);
+		m_move.hitboxes.insert(m_move.hitboxes.begin() + m_selHitbox, parts.begin(), parts.end());
+		// 今のフレームの分を選ぶ（範囲の外にいるなら最初の分）
+		if (cur >= src.begin && cur <= src.end) m_selHitbox += cur - src.begin;
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	ImGui::Checkbox("今のFだけ表示##hb only cur", &m_hbOnlyCurrent);
+
+	// 一覧（「今のFだけ表示」のときも、選んでいる判定は残す）
+	int shown = 0;
 	for (int i = 0; i < (int)m_move.hitboxes.size(); ++i)
 	{
 		const HitboxKey& h = m_move.hitboxes[i];
-		char label[160];
-		snprintf(label, sizeof(label), "#%d   %d〜%dF   %s   %.0f×%.0f##hb%d",
-			i + 1, h.begin, h.end, ShortBoneName(h.bone), h.w, h.h, i);
+		if (m_hbOnlyCurrent && !(cur >= h.begin && cur <= h.end) && i != m_selHitbox) continue;
+		++shown;
+		char label[256];
+		snprintf(label, sizeof(label), "#%d   %d〜%dF   %s   %.0f×%.0f   → %s##hb%d",
+			i + 1, h.begin, h.end, ShortBoneName(h.bone), h.w, h.h,
+			h.hitMotion.empty() ? "立ちやられ" : h.hitMotion.c_str(), i);
 		if (ImGui::Selectable(label, i == m_selHitbox)) m_selHitbox = i;
 	}
 	if (m_move.hitboxes.empty())
 		ImGui::TextDisabled("判定を出したいフレームへ移動して「追加」を押します");
+	else if (shown == 0)
+		ImGui::TextDisabled("%dF に出ている判定はありません", cur);
 
 	if (m_selHitbox < 0 || m_selHitbox >= (int)m_move.hitboxes.size()) return;
 	HitboxKey& h = m_move.hitboxes[m_selHitbox];
@@ -1164,6 +1240,36 @@ void MotionScene::drawHitboxUI()
 			if (ImGui::Selectable(ShortBoneName(b), h.bone == b)) h.bone = b;
 		ImGui::EndCombo();
 	}
+
+	// 当たった相手が再生するやられモーション。空（既定）なら相手キャラの立ちやられ（MotionSet::hitStand）
+	const std::string reactLabel = h.hitMotion.empty() ? std::string("（既定）立ちやられ") : h.hitMotion;
+	if (ImGui::BeginCombo("当たった相手のやられ##hb react", reactLabel.c_str()))
+	{
+		if (ImGui::Selectable("（既定）立ちやられ##react default", h.hitMotion.empty()))
+		{
+			pushUndo();
+			m_move.hitboxes[m_selHitbox].hitMotion.clear();
+		}
+		ImGui::Separator();
+		for (const MotionEntry& e : m_motionList)
+		{
+			if (ImGui::Selectable(e.name.c_str(), h.hitMotion == e.name))
+			{
+				pushUndo();
+				m_move.hitboxes[m_selHitbox].hitMotion = e.name;
+			}
+		}
+		ImGui::EndCombo();
+	}
+	// 1F ずつ作った判定は数が多いので、選んでいる判定のやられを、この技の判定すべてにまとめて設定できるようにする
+	ImGui::BeginDisabled(m_move.hitboxes.size() < 2);
+	if (ImGui::Button("この技の判定すべてに同じやられを設定##hb react all"))
+	{
+		pushUndo();
+		const std::string motion = m_move.hitboxes[m_selHitbox].hitMotion;
+		for (HitboxKey& k : m_move.hitboxes) k.hitMotion = motion;
+	}
+	ImGui::EndDisabled();
 	// 触り始めに控えを取るので、Ctrl+Z で数値の変更も戻せる
 	float offset[2] = { h.offX, h.offY };
 	const bool offChanged = ImGui::DragFloat2("ずれ（前, 上）##hb offset", offset, 0.5f, -300.0f, 300.0f, "%.1f");
@@ -1280,7 +1386,7 @@ void MotionScene::undo()
 	const std::vector<HurtboxDef>& cur = Hurtbox::Defs();
 	const bool same = (cur.size() == s.hurt.size()) && std::equal(cur.begin(), cur.end(), s.hurt.begin(),
 		[](const HurtboxDef& a, const HurtboxDef& b) {
-			return a.from == b.from && a.to == b.to && a.padX == b.padX && a.padY == b.padY && a.offX == b.offX && a.offY == b.offY;
+			return a.name == b.name && a.bones == b.bones && a.padX == b.padX && a.padY == b.padY && a.offX == b.offX && a.offY == b.offY;
 		});
 	if (!same) Hurtbox::Edit() = std::move(s.hurt);
 	if (m_selHurt >= (int)Hurtbox::Defs().size()) m_selHurt = -1;
@@ -1708,10 +1814,8 @@ bool MotionScene::hurtRect(int i, HurtRect& r) const
 {
 	const std::vector<HurtboxDef>& defs = Hurtbox::Defs();
 	if (i < 0 || i >= (int)defs.size()) return false;
-	Vector3 a, b;
-	if (!boneWorldPos(defs[i].from, a) || !boneWorldPos(defs[i].to, b)) return false;
-	r = Hurtbox::Compute(defs[i], a, b, 1.0f, Hurtbox::FacingOf(worldMatrix()));
-	return true;
+	const auto bonePos = [this](const std::string& name, Vector3& p) { return boneWorldPos(name, p); };
+	return Hurtbox::Compute(defs[i], bonePos, 1.0f, Hurtbox::FacingOf(worldMatrix()), r);
 }
 
 bool MotionScene::selectedRect(HurtRect& r) const
@@ -1779,15 +1883,15 @@ void MotionScene::applyBoxRect(const HurtRect& r)
 		if (m_boxIndex < 0 || m_boxIndex >= (int)Hurtbox::Defs().size()) return;
 		HurtboxDef& d = Hurtbox::Edit()[m_boxIndex];
 
-		Vector3 a, b;
-		if (!boneWorldPos(d.from, a) || !boneWorldPos(d.to, b)) return;
-
-		// ボーン2点を囲む長方形（余白 0・ずれ 0）との差が「余白」と「ずれ」
+		// ボーンだけを囲む長方形（余白 0・ずれ 0）との差が「余白」と「ずれ」
 		const float facing = Hurtbox::FacingOf(worldMatrix());
-		d.padX = (r.w() - fabsf(a.x - b.x)) * 0.5f;
-		d.padY = (r.h() - fabsf(a.y - b.y)) * 0.5f;
-		d.offX = (r.cx() - (a.x + b.x) * 0.5f) * facing;
-		d.offY =  r.cy() - (a.y + b.y) * 0.5f;
+		const auto bonePos = [this](const std::string& name, Vector3& p) { return boneWorldPos(name, p); };
+		HurtRect cur, bare;
+		if (!Hurtbox::Compute(d, bonePos, 1.0f, facing, cur, &bare)) return;
+		d.padX = (r.w() - bare.w()) * 0.5f;
+		d.padY = (r.h() - bare.h()) * 0.5f;
+		d.offX = (r.cx() - bare.cx()) * facing;
+		d.offY =  r.cy() - bare.cy();
 	}
 }
 
@@ -1952,8 +2056,8 @@ void MotionScene::drawHurtUI()
 	{
 		const HurtboxDef& d = defs[i];
 		char label[160];
-		snprintf(label, sizeof(label), "#%d   %s → %s   余白 %.0f×%.0f##hurt%d",
-			i + 1, ShortBoneName(d.from), ShortBoneName(d.to), d.padX, d.padY, i);
+		snprintf(label, sizeof(label), "#%d   %s（ボーン %d 本）   余白 %.0f×%.0f##hurt%d",
+			i + 1, d.name.empty() ? "名前なし" : d.name.c_str(), (int)d.bones.size(), d.padX, d.padY, i);
 		if (ImGui::Selectable(label, i == m_selHurt)) m_selHurt = i;
 	}
 
@@ -1980,6 +2084,32 @@ void MotionScene::drawHurtUI()
 			HurtboxDef& e = Hurtbox::Edit()[m_selHurt];
 			e.offX = off[0];
 			e.offY = off[1];
+		}
+
+		// 囲むボーン。チェックしたボーンが全部入る長方形になる
+		if (ImGui::TreeNode("囲むボーン##hurt bones"))
+		{
+			if (ImGui::BeginTable("##hurt bones table", 2))	// 2列に並べる
+			{
+				for (const std::string& b : Hurtbox::CandidateBones())
+				{
+					ImGui::TableNextColumn();
+					bool on = (std::find(d.bones.begin(), d.bones.end(), b) != d.bones.end());
+					if (ImGui::Checkbox((std::string(ShortBoneName(b)) + "##hurt bone " + b).c_str(), &on))
+					{
+						// 1本も無いと箱が作れないので、最後の1本は外させない
+						if (on || d.bones.size() > 1)
+						{
+							pushUndo();
+							std::vector<std::string>& bones = Hurtbox::Edit()[m_selHurt].bones;
+							if (on) bones.push_back(b);
+							else    bones.erase(std::find(bones.begin(), bones.end(), b));
+						}
+					}
+				}
+				ImGui::EndTable();
+			}
+			ImGui::TreePop();
 		}
 	}
 

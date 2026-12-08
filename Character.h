@@ -1,11 +1,16 @@
 #pragma once
+#include <map>
 #include <memory>
 #include <string>
+#include <vector>
 #include "system/commontypes.h"
 #include "system/CAnimationMeshBlender.h"
 #include "system/BoneCombMatrix.h"
+#include "system/collision.h"
 #include "MotionLibrary.h"
 #include "InputBuffer.h"
+#include "scene/MoveData.h"
+#include "scene/Hurtbox.h"
 
 // キャラの状態。状態ごとに「受け付ける入力」と「動きが終わったあとの行き先」が決まる
 enum class CharState
@@ -18,9 +23,11 @@ enum class CharState
 	CrouchDown,		// しゃがみ始め
 	Crouch,			// しゃがみ中（ループ）
 	CrouchUp,		// 立ち上がり
-	CrouchGuard,	// しゃがみガード（最後のキーで止めてガードの形を保つ）
-	CrouchGuardEnd,	// ガードをやめてしゃがみへ
+	CrouchGuard,	// しゃがみガード中（1 を入れていて攻撃をガードした。Crouch Guard Hit が終わるまで動けない）
+	CrouchGuardEnd,	// ガードの形からしゃがみへ戻る
 	CrouchAttack,	// しゃがみ攻撃（終わったらレバーに合わせてしゃがみ・ガード・立ち上がりへ）
+	Hit,			// やられ（攻撃を受けてのけぞる。終わったら構えへ）
+	StandGuard,		// 立ちガード中（4 を入れていて攻撃をガードした。Stand Guard Hit が終わるまで動けない。終わったら構えへ）
 
 };
 
@@ -38,12 +45,17 @@ struct MotionSet
 	std::string crouchDown = "Crouch Down";
 	std::string crouch = "Crouch Idle";
 	std::string crouchUp = "Crouch Up";
-	std::string guard = "Crouch Guard";
+	std::string guard = "Crouch Guard";				// しゃがみ → ガードの形（今は使っていない。ガードは攻撃を受けたときだけ）
+	std::string guardHit = "Crouch Guard Hit";		// しゃがみガードで攻撃を受けた
+	std::string standGuardHit = "Stand Guard Hit";	// 立ちガードで攻撃を受けた（最後のキーが構えと同じ形）
 	std::string guardEnd = "Crouch Guard End";
 	std::string walkFwd  = "Walk Forward";
 	std::string walkBack = "Walk Back";
+	std::string hitStand = "Hit Ground";	// 立ちやられ
 
-	// 技の表。[AttackButton] で引く（弱P・強P・弱K・強K の順）
+	// 技の表。[AttackButton] で引く（弱P・強P・弱K・強K の順）。
+	// 入れるのは技名（MoveLibrary/<技名>.json）。技データが無い名前は、同じ名前のモーションをそのまま再生する
+	// 対戦画面の「ボタンの技」で選び直して ButtonConfig.json に保存できる
 	std::string standAttack[AtkCount]  = { "Stand Jab",  "Stand Heavy Punch",  "Stand Light Kick",  "Stand Heavy Kick"  };
 	std::string crouchAttack[AtkCount] = { "Crouch Jab", "Crouch Heavy Punch", "Crouch Light Kick", "Crouch Heavy Kick" };
 };
@@ -61,6 +73,12 @@ public:
 	// モーションを先頭から再生する。loop=false なら最後のキーで止まり、次の動きは Control が決める。
 	// blendFrames > 0 なら、切り替えた瞬間の姿勢からその F 数かけて新しいモーションへ混ぜる（見た目だけ）
 	bool Play(const std::string& name, bool loop, int blendFrames = 0);
+
+	// 技を出す。MoveLibrary に同じ名前の技データがあれば、その素材モーションを「使う範囲（clipBegin〜clipEnd）・速度」で再生する
+	// （モーション編集で見たフレームと同じになる）。技データが無ければ、同じ名前のモーションをそのまま再生する
+	bool PlayMove(const std::string& name, bool loop, int blendFrames = 0);
+	const std::string& CurrentMove() const { return m_moveName; }	// 今出している技の名前（技データ・技カメラを探す名前）
+	void ReloadMoves() { m_moveCache.clear(); }						// 技データを読み直す（モーション編集で保存し直したとき）
 
 	// 入力を見て次の動きを決める。毎F、Update の前に呼ぶ（P2 のように呼ばなければ構えのまま）
 	void Control(const InputBuffer& in);
@@ -99,7 +117,41 @@ public:
 	// 押し合い判定の横幅の半分（ワールドの cm。scale を掛ける前）。アニメには追従させない
 	float       pushHalfWidth = 26.0f;
 	float       PushHalf() const { return pushHalfWidth * scale; }
+
+	// 押し合いの箱の高さ（地上。cm、scale を掛ける前）。空中の相手との判定にだけ使う（地上どうしは X だけで決まる）
+	float       pushHeight = 60.0f;
+	bool        IsAirborne() const { return m_state == CharState::Jump; }
+
+	// 押し合いの箱の上下（ワールドの Y）。地上は足元から pushHeight、空中は足首から頭まで（ボーンから取る）
+	void        PushRangeY(float& bottom, float& top) const;
+
+	// 押し合いの箱（system の AABB）。X は足元 ± PushHalf、Y は PushRangeY。
+	// 2D格闘なので Z は全員同じ幅（±kBoxHalfZ）にして、Z では必ず重なるようにする
+	static constexpr float kBoxHalfZ = 1.0f;
+	GM31::GE::Collision::BoundingBoxAABB PushBox() const;
 	MotionSet   motions;		// 状態ごとのモーション名
+
+	// --- 当たり判定 ---
+	// 今の F に出ている攻撃判定（ワールドの長方形）。技の途中で、技データ（MoveLibrary/<技名>.json）に判定があるときだけ。
+	// keys を渡すと、out と同じ並びで元の判定データ（やられモーションなど）も返す
+	void HitRects(std::vector<HurtRect>& out, std::vector<const HitboxKey*>* keys = nullptr) const;
+	// やられ判定（ワールドの長方形）。形は HurtboxConfig.json（どの技でも共通）
+	void HurtRects(std::vector<HurtRect>& out) const;
+
+	// 1つの技が当たるのは1回だけ。当てたら MarkHit、次の動きを始めると（Play で）また当てられる
+	bool CanHit() const { return !m_hitUsed; }
+	void MarkHit()      { m_hitUsed = true; }
+
+	// 攻撃を受けた：やられモーションを先頭から再生する（やられ中にもう一度当たっても先頭から）。
+	// motion は当てた判定が決めたやられ（空、または見つからなければ motions.hitStand）
+	void TakeHit(const std::string& motion = std::string());
+
+	// ガードできるか：立ち（構え・歩き）で 4（後ろ）、しゃがみで 1（後ろ下）を入れている。
+	// 攻撃が当たったとき、これが true ならやられの代わりに Guard を呼ぶ
+	bool CanGuard() const;
+	// 攻撃をガードした：立ちなら motions.standGuardHit（終わったら構えへ）、
+	// しゃがみなら motions.guardHit（終わったらしゃがみへ）を先頭から再生する
+	void Guard();
 
 
 protected:
@@ -116,6 +168,10 @@ protected:
 	int  m_frame = 0;		// 再生開始からのゲームフレーム数
 	bool m_loop = true;
 	int  m_key = 0;		// 最後に Update したキー番号（表示用）
+	int   m_clipBegin = 0;		// 再生するキーの範囲（FBX のキー番号）。Play で全体、PlayMove で技データの範囲
+	int   m_clipEnd   = 0;
+	float m_speed     = 1.0f;	// 再生速度の倍率（技データの speed）
+	std::string m_moveName;		// 今出している技の名前。Play ならモーション名と同じ
 
 	// 構え中に技・移動を始める。始めたら true。派生キャラで技を増やすときは上書きする
 	virtual bool tryStartMove(const InputBuffer& in);
@@ -126,8 +182,10 @@ protected:
 
 	// 状態を変えてモーションを再生する（モーションが無ければ状態も変えない）
 	void enter(CharState s, const std::string& motion, bool loop, int blendFrames = 0);
+	// 技を出して状態を変える（PlayMove を使う。1回再生）
+	void enterMove(CharState s, const std::string& move, int blendFrames = 0);
 
-	// しゃがみ始め・ガードをやめた後の行き先を、今のレバーで決める（1=ガード / 2・3=しゃがみ / それ以外=立ち上がり）
+	// しゃがみ始め・ガードをやめた後の行き先を、今のレバーで決める（1・2・3=しゃがみ / それ以外=立ち上がり）
 	void settleCrouch(const InputBuffer& in);
 
 	// 立ち・歩き中のレバー：6 で前歩き、4 で後ろ歩き、離したら構え
@@ -150,8 +208,18 @@ protected:
 	// 攻撃の出だしは混ぜない（技の出が遅れて見えるため）
 	static constexpr int kBlendMove = 4;		// 構え・歩きの出入りを混ぜる F 数
 	static constexpr int kBlendCrouchAttack = 2;	// 立ちからしゃがみ攻撃を出すときだけ混ぜる F 数（腰の高さの差をつなぐ）
+	static constexpr int kBlendGuard = 3;			// 今の形からガードの形へ混ぜる F 数（手の位置の差をつなぐ）
 	const aiAnimation* m_blendFrom    = nullptr;	// 切り替える前のモーション
 	int                m_blendFromKey = 0;			// 切り替えた瞬間のキー（混ぜている間ここで止める）
 	int                m_blendTotal   = 0;			// 混ぜる F 数
 	int                m_blendLeft    = 0;			// 残りの F 数（0 なら混ぜていない）
+
+	// 当たり判定
+	bool m_hitUsed = false;		// この技はもう当たった
+	int  m_guardDir = 5;		// 今のレバー（テンキーの向き。4＝後ろ、1＝後ろ下）。ガードできるかを決めるため Control が毎 F 覚える
+	bool IsCrouching() const;	// しゃがんでいる（しゃがみ始め・しゃがみ・しゃがみガード・ガード解除）
+	// 技データのキャッシュ（技名 → 技データ。ファイルが無い技は nullptr を入れて、毎回読みに行かない）
+	mutable std::map<std::string, std::unique_ptr<MoveData>> m_moveCache;
+	const MoveData* moveData(const std::string& name) const;
+	bool IsAttacking() const { return m_state == CharState::Attack || m_state == CharState::CrouchAttack; }
 };
