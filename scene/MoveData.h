@@ -16,6 +16,8 @@ struct HitboxKey
 	float       w     = 40.0f;	// 横幅
 	float       h     = 40.0f;	// 高さ
 	std::string hitMotion;		// 当たった相手が再生するやられモーション（FBX 名・拡張子なし）。空なら相手の既定の立ちやられ
+	int         hitstun   = 0;	// ヒット硬直：当たった相手が動けない F 数。0 ならやられモーションの長さ（浮くやられは常にモーションの長さ）
+	int         blockstun = 0;	// ガード硬直：ガードした相手が動けない F 数。0 ならガードモーションの長さ
 };
 
 // 姿勢のキー1個。素材の回転に「上乗せ」する回転を、技のフレームに置く
@@ -77,8 +79,16 @@ struct MoveData
 	bool RemovePoseKey(const std::string& bone, int frame);					// 空になったトラックも消す
 	void ClearTrack(const std::string& bone);
 
-	// 技の全体フレーム数（60fps 換算）。keysPerSec は FBX のキーが1秒に何個進むか
+	// 技の全体フレーム数（60fps 換算）。keysPerSec は FBX のキーが1秒に何個進むか。
+	// 対戦画面で最後まで再生し終わる F 数と同じ（PlayFrames）
 	int  TotalFrames(float keysPerSec) const;
+
+	// キー span 個ぶん（先頭キー〜先頭+span）を1回再生し終わるまでの F 数。対戦画面（Character::Update）と同じ数え方。
+	// やられ・ガードのモーションの長さ（＝既定の硬直）もこれで求める
+	static int PlayFrames(int span, float keysPerSec, float speed = 1.0f);
+
+	// hitFrame（1始まり）で当てて、相手を stun F 動けなくしたときの有利フレーム（＋なら当てた側が先に動ける）
+	int  Advantage(int hitFrame, int stun, float keysPerSec) const { return stun - (TotalFrames(keysPerSec) - hitFrame); }
 
 	// 技のフレーム（1始まり）→ FBX のキー番号
 	int  KeyAtFrame(int frame, float keysPerSec) const;
@@ -103,4 +113,7 @@ namespace MoveLibrary
 	bool Save(const MoveData& move, std::string* error = nullptr);
 	bool Load(const std::string& name, MoveData& out, std::string* error = nullptr);
 	bool Remove(const std::string& name);
+	// Save・Remove に成功するたびに増える。対戦画面はこれが変わったら技データを読み直す
+	// （シーンは行き来しても作り直さないので、モーション編集で保存し直した技に気づくため）
+	int Revision();
 }

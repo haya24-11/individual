@@ -22,7 +22,7 @@ enum class CharState
 	Attack,		// 技
 	CrouchDown,		// しゃがみ始め
 	Crouch,			// しゃがみ中（ループ）
-	CrouchUp,		// 立ち上がり
+	CrouchUp,		// 立ち上がり（見た目だけ。状態は「立ち」と同じで、ガード・技・移動をすぐ受け付ける）
 	CrouchGuard,	// しゃがみガード中（1 を入れていて攻撃をガードした。Crouch Guard Hit が終わるまで動けない）
 	CrouchGuardEnd,	// ガードの形からしゃがみへ戻る
 	CrouchAttack,	// しゃがみ攻撃（終わったらレバーに合わせてしゃがみ・ガード・立ち上がりへ）
@@ -32,7 +32,8 @@ enum class CharState
 };
 
 // 攻撃ボタンの番号。MotionSet の技の表（standAttack / crouchAttack）を引くのに使う
-enum AttackButton { AtkLP, AtkHP, AtkLK, AtkHK, AtkCount };
+// AtkSP は必殺技ボタン（O）。今はボタンだけで出る（コマンド入力は後で足す）
+enum AttackButton { AtkLP, AtkHP, AtkLK, AtkHK, AtkSP, AtkCount };
 
 // 状態ごとに使うモーション名。キャラごとに差し替えられるようにまとめておく
 struct MotionSet
@@ -53,11 +54,12 @@ struct MotionSet
 	std::string walkBack = "Walk Back";
 	std::string hitStand = "Hit Ground";	// 立ちやられ
 
-	// 技の表。[AttackButton] で引く（弱P・強P・弱K・強K の順）。
+	// 技の表。[AttackButton] で引く（弱P・強P・弱K・強K・必殺技 の順）。
 	// 入れるのは技名（MoveLibrary/<技名>.json）。技データが無い名前は、同じ名前のモーションをそのまま再生する
-	// 対戦画面の「ボタンの技」で選び直して ButtonConfig.json に保存できる
-	std::string standAttack[AtkCount]  = { "Stand Jab",  "Stand Heavy Punch",  "Stand Light Kick",  "Stand Heavy Kick"  };
-	std::string crouchAttack[AtkCount] = { "Crouch Jab", "Crouch Heavy Punch", "Crouch Light Kick", "Crouch Heavy Kick" };
+	// 対戦画面の「ボタンの技」・モーション編集の「ボタンに割り当て」で選び直して ButtonConfig.json に保存できる
+	// 必殺技は初期値なし（空＝押しても何も出ない）。作った技を割り当てて使う
+	std::string standAttack[AtkCount]  = { "Stand Jab",  "Stand Heavy Punch",  "Stand Light Kick",  "Stand Heavy Kick",  "" };
+	std::string crouchAttack[AtkCount] = { "Crouch Jab", "Crouch Heavy Punch", "Crouch Light Kick", "Crouch Heavy Kick", "" };
 };
 
 // 格闘キャラの元になるクラス
@@ -142,16 +144,34 @@ public:
 	bool CanHit() const { return !m_hitUsed; }
 	void MarkHit()      { m_hitUsed = true; }
 
-	// 攻撃を受けた：やられモーションを先頭から再生する（やられ中にもう一度当たっても先頭から）。
-	// motion は当てた判定が決めたやられ（空、または見つからなければ motions.hitStand）
-	void TakeHit(const std::string& motion = std::string());
+	// 攻撃を受けた：やられモーションを先頭から再生する（立ちやられ中にもう一度当たっても先頭から）。
+	// motion は当てた判定が決めたやられ（空、または見つからなければ motions.hitStand）。
+	// hitstun はヒット硬直（動けない F 数）。0 ならやられモーションの長さ。浮くやられは常にモーションの長さ（起き上がりまで）。
+	// 浮くやられ（Hit Launch など）の途中なら、どの技が当たっても浮くやられのまま（rejuggle を参照）
+	void TakeHit(const std::string& motion = std::string(), int hitstun = 0);
+
+	// 攻撃が当たるか。浮くやられで、落ちて低くなってから（着地・ダウン・起き上がり）は当たらない。
+	// 当たらない間は HurtRects が空になる（やられ判定も表示されない）
+	bool IsHittable() const;
 
 	// ガードできるか：立ち（構え・歩き）で 4（後ろ）、しゃがみで 1（後ろ下）を入れている。
 	// 攻撃が当たったとき、これが true ならやられの代わりに Guard を呼ぶ
 	bool CanGuard() const;
 	// 攻撃をガードした：立ちなら motions.standGuardHit（終わったら構えへ）、
-	// しゃがみなら motions.guardHit（終わったらしゃがみへ）を先頭から再生する
-	void Guard();
+	// しゃがみなら motions.guardHit（終わったらしゃがみへ）を先頭から再生する。
+	// blockstun はガード硬直（動けない F 数）。0 ならガードモーションの長さ（しゃがみは Crouch Guard End まで含む）
+	void Guard(int blockstun = 0);
+
+	// モーションの腰の高さの表。浮くやられかどうかと、追撃できる範囲をここから決める
+	struct AirProfile
+	{
+		bool  air       = false;	// 腰が大きく上がる（浮くやられ）
+		int   apex      = 0;		// いちばん高いキー。ここまでが上がっている途中
+		int   juggleEnd = 0;		// 頂点の後、腰がこの高さより下がったキー。ここから後は当たらない
+		std::vector<float> hipsY;	// キーごとの腰の高さ（モデル空間）
+	};
+	// a の腰の高さから AirProfile を作る（モーション編集でも「浮くやられか」を調べるのに使う）
+	static AirProfile MakeAirProfile(const aiAnimation* a);
 
 
 protected:
@@ -186,10 +206,15 @@ protected:
 	void enterMove(CharState s, const std::string& move, int blendFrames = 0);
 
 	// しゃがみ始め・ガードをやめた後の行き先を、今のレバーで決める（1・2・3=しゃがみ / それ以外=立ち上がり）
-	void settleCrouch(const InputBuffer& in);
+	// blendFrames > 0 なら今の形から混ぜる（ガード硬直が切れて、モーションの途中から抜けるとき）
+	void settleCrouch(const InputBuffer& in, int blendFrames = 0);
 
 	// 立ち・歩き中のレバー：6 で前歩き、4 で後ろ歩き、離したら構え
 	void updateWalk(const InputBuffer& in);
+
+	// しゃがみ（しゃがみ始めを含む）で下を離したとき：その F から「立ち」。
+	// 技・ステップ・ジャンプ・歩きがあればすぐ出す。無ければ見た目だけ立ち上がる
+	void standUp(const InputBuffer& in);
 
 	CharState m_state    = CharState::Stand;
 	bool      m_finished = false;	// 1回再生のモーションが最後まで行った
@@ -207,7 +232,7 @@ protected:
 	// 切り替えのブレンド（見た目の姿勢だけを混ぜる。状態・フレーム数・ルートモーションは新しいモーションのもの）
 	// 攻撃の出だしは混ぜない（技の出が遅れて見えるため）
 	static constexpr int kBlendMove = 4;		// 構え・歩きの出入りを混ぜる F 数
-	static constexpr int kBlendCrouchAttack = 2;	// 立ちからしゃがみ攻撃を出すときだけ混ぜる F 数（腰の高さの差をつなぐ）
+	static constexpr int kBlendCrouchAttack = 2;	// 立ち⇔しゃがみをまたいで攻撃を出すときだけ混ぜる F 数（腰の高さの差をつなぐ）
 	static constexpr int kBlendGuard = 3;			// 今の形からガードの形へ混ぜる F 数（手の位置の差をつなぐ）
 	const aiAnimation* m_blendFrom    = nullptr;	// 切り替える前のモーション
 	int                m_blendFromKey = 0;			// 切り替えた瞬間のキー（混ぜている間ここで止める）
@@ -216,8 +241,39 @@ protected:
 
 	// 当たり判定
 	bool m_hitUsed = false;		// この技はもう当たった
+
+	// 浮くやられ（追撃）。腰の高さはアニメに入っているので、高さをそろえたキーへ巻き戻して「浮き直し」にする
+	static constexpr int kMaxJuggle   = 3;	// 浮かせた後に浮き直せる回数。超えたら当たっても続きを流すだけ
+	static constexpr int kBlendJuggle = 3;	// 巻き戻すときに今の形から混ぜる F 数（落ちる形と上がる形の差をつなぐ）
+	int m_juggle = 0;						// 今の浮きで浮き直した回数
+
+	// AirProfile のキャッシュ（モーションごとに1回だけ作る）
+	mutable std::map<const aiAnimation*, AirProfile> m_airCache;
+	const AirProfile& airProfile(const aiAnimation* a) const;
+
+	// ヒット硬直・ガード硬直の残り F。-1 なら「モーションが終わるまで」（硬直を指定しなかった）。
+	// Play で -1 に戻り、TakeHit・Guard が指定の F 数を入れる。Update で 1F ずつ減る
+	int  m_stunLeft = -1;
+	bool stunOver() const { return (m_stunLeft < 0) ? m_finished : (m_stunLeft == 0); }
+	void setStun(int frames) { m_stunLeft = (frames > 0) ? frames : -1; }
+
+	// 浮くやられの途中で当たったとき：浮くやられのまま続ける。処理したら true（false なら普通のやられへ）
+	bool rejuggle();
+	// 今のモーションの key から再生し直す（blendFrames > 0 なら今の形から混ぜる）
+	void seekKey(int key, int blendFrames);
 	int  m_guardDir = 5;		// 今のレバー（テンキーの向き。4＝後ろ、1＝後ろ下）。ガードできるかを決めるため Control が毎 F 覚える
 	bool IsCrouching() const;	// しゃがんでいる（しゃがみ始め・しゃがみ・しゃがみガード・ガード解除）
+
+	// やられ判定に使う「状態の形」。しゃがみ始め・立ち上がり・ブレンド中は
+	// モーションの途中の形ではなくこれで判定を作る。状態は入力した F で変わるので、判定も同じ F で変わる
+	std::map<std::string, Vector3> m_refStand;		// 構えの最初のキーの骨の位置（モデル空間）
+	std::map<std::string, Vector3> m_refCrouch;		// しゃがみ中の最初のキーの骨の位置（モデル空間）
+	std::string m_refStandName, m_refCrouchName;	// 取ったときのモーション名（構えを変えたら取り直す）
+	std::map<std::string, Vector3> m_blendPose;		// 混ぜている間の、混ぜる前の新しいモーションの骨の位置（モデル空間）
+	bool m_hurtBlend = false;						// 今表示している姿勢は混ぜたもの（やられ判定は m_blendPose で作る）
+	void captureBones(std::map<std::string, Vector3>& out) const;	// 今のメッシュの姿勢から、やられ判定に使う骨の位置を取る
+	void captureRefPoses();
+	const std::map<std::string, Vector3>* hurtPose() const;	// 今の状態で使う形。nullptr ならモーションの今の形
 	// 技データのキャッシュ（技名 → 技データ。ファイルが無い技は nullptr を入れて、毎回読みに行かない）
 	mutable std::map<std::string, std::unique_ptr<MoveData>> m_moveCache;
 	const MoveData* moveData(const std::string& name) const;

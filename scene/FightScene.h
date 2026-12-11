@@ -187,6 +187,12 @@ private:
 	bool saveButtonConfig(std::string* error = nullptr) const;
 	void drawButtonMovesUI();
 
+	// モーション編集で技データ・ボタンの割り当てを保存していたら読み直す（毎 F の最初に呼ぶ）。
+	// シーンは行き来しても作り直さない（init し直さない）ので、戻ってきたときにここで気づく
+	void syncSavedData();
+	int m_moveRevision   = 0;	// 最後に読んだときの MoveLibrary::Revision()
+	int m_buttonRevision = 0;	// 最後に読んだときの ButtonConfig::Revision()
+
 };
 
 REGISTER_CLASS(FightScene)

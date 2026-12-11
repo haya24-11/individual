@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "立ち弱ｋ",
+  "motion": "Stand Light Kick",
+  "clipBegin": 0,
+  "clipEnd": 10,
+  "speed": 1,
+  "hitboxes": [
+    {
+      "begin": 5,
+      "end": 7,
+      "bone": "mixamorig:LeftLeg",
+      "offX": 29.0376053,
+      "offY": -26.0265274,
+      "w": 40,
+      "h": 40
+    }
+  ],
+  "pose": []
+}

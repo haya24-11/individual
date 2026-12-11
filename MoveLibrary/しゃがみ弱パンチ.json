@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "しゃがみ弱パンチ",
+  "motion": "Crouch Jab",
+  "clipBegin": 0,
+  "clipEnd": 8,
+  "speed": 1.5,
+  "hitboxes": [
+    {
+      "begin": 4,
+      "end": 5,
+      "bone": "mixamorig:LeftHand",
+      "offX": 0,
+      "offY": 0,
+      "w": 40,
+      "h": 40
+    }
+  ],
+  "pose": []
+}

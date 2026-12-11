@@ -276,6 +276,9 @@
     <ClInclude Include="scene\MoveCameraDirector.h">
       <Filter>ソース ファイル\scene</Filter>
     </ClInclude>
+    <ClInclude Include="scene\ButtonConfig.h">
+      <Filter>ソース ファイル\scene</Filter>
+    </ClInclude>
     <ClInclude Include="scene\MoveData.h">
       <Filter>ソース ファイル\scene</Filter>
     </ClInclude>
@@ -468,6 +471,9 @@
       <Filter>ソース ファイル\scene</Filter>
     </ClCompile>
     <ClCompile Include="scene\MoveCameraDirector.cpp">
+      <Filter>ソース ファイル\scene</Filter>
+    </ClCompile>
+    <ClCompile Include="scene\ButtonConfig.cpp">
       <Filter>ソース ファイル\scene</Filter>
     </ClCompile>
     <ClCompile Include="scene\MoveData.cpp">

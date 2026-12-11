@@ -9,6 +9,7 @@
 #include "../system/scenemanager.h"
 #include "../system/LoadingScreen.h"
 #include "../CameraLibrary.h"
+#include "ButtonConfig.h"
 #include <algorithm>
 #include <array>
 #include <cfloat>
@@ -230,6 +231,23 @@ int MotionScene::countKeys(const aiAnimation* a)
 	for (unsigned int c = 0; c < a->mNumChannels; ++c)
 		n = std::max(n, (int)a->mChannels[c]->mNumRotationKeys);
 	return n;
+}
+
+const aiAnimation* MotionScene::findMotion(const std::string& name)
+{
+	auto it = std::find_if(m_motionList.begin(), m_motionList.end(),
+		[&](const MotionEntry& m) { return m.name == name; });
+	if (it == m_motionList.end()) return nullptr;
+	if (!m_motions.Contains(name) && !m_motions.LoadAnimation(it->path, name)) return nullptr;	// 初めてのときだけ読む
+	return m_motions.GetAnimation(name);
+}
+
+int MotionScene::motionFrames(const std::string& name)
+{
+	const aiAnimation* a = findMotion(name);
+	if (!a) return -1;
+	// やられ・ガードは対戦画面で Play（全体を等速）で再生するので、全キーを等速で再生する F 数
+	return MoveData::PlayFrames(std::max(countKeys(a) - 1, 0), m_keysPerSec);
 }
 
 // 素材のモーションを切り替える。resetClip なら使う範囲を全体に戻す
@@ -709,6 +727,11 @@ void MotionScene::drawToolsUI()
 	if (ImGui::CollapsingHeader("技ファイル##file", ImGuiTreeNodeFlags_DefaultOpen))
 	{
 		drawFileUI();
+		if (ImGui::TreeNodeEx("ボタンに割り当て##assign button", ImGuiTreeNodeFlags_DefaultOpen))
+		{
+			drawButtonAssignUI();
+			ImGui::TreePop();
+		}
 		if (ImGui::TreeNodeEx("この技のカメラ##movecam", ImGuiTreeNodeFlags_DefaultOpen))
 		{
 			drawMoveCameraUI();
@@ -819,6 +842,86 @@ void MotionScene::drawFileUI()
 	}
 
 	if (!m_status.empty()) ImGui::TextWrapped("%s", m_status.c_str());
+}
+
+// 今開いている技を対戦のボタンに割り当てる。割り当ては ButtonConfig.json（対戦画面の「ボタンの技」と同じファイル）
+void MotionScene::drawButtonAssignUI()
+{
+	// 対戦画面で保存し直されていたら読み直す（初めて開いたときもここで読む）
+	if (m_buttonRevision != ButtonConfig::Revision())
+	{
+		m_buttonRevision = ButtonConfig::Revision();
+		m_buttons = MotionSet{};			// ファイルが無ければ初期値の技名
+		ButtonConfig::Load(m_buttons);
+	}
+
+	const std::string name = m_nameBuf;
+	const bool saved = std::find(m_savedMoves.begin(), m_savedMoves.end(), name) != m_savedMoves.end();
+
+	ImGui::TextDisabled("欄をクリックして割り当て先を選び、ボタンを押すと保存します（対戦画面に戻るとすぐ使えます）");
+
+	// 今の割り当て（2行 × 4ボタン）。今開いている技が入っている欄は色を付ける
+	const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchSame;
+	if (ImGui::BeginTable("##button assign table", AtkCount + 1, flags))
+	{
+		ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 60.0f);
+		for (int b = 0; b < AtkCount; ++b) ImGui::TableSetupColumn(ButtonConfig::ButtonName(b));
+		ImGui::TableHeadersRow();
+
+		for (int row = 0; row < 2; ++row)
+		{
+			const bool crouch = (row == 1);
+			ImGui::TableNextRow();
+			ImGui::TableSetColumnIndex(0);
+			ImGui::TextUnformatted(ButtonConfig::RowName(crouch));
+
+			for (int b = 0; b < AtkCount; ++b)
+			{
+				ImGui::TableSetColumnIndex(b + 1);
+				const std::string& cur = ButtonConfig::Slot(m_buttons, crouch, b);
+				if (cur == name)
+					ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, ImGui::GetColorU32(ImVec4(0.20f, 0.45f, 0.25f, 0.65f)));
+
+				// 技データが無い名前は、対戦では判定なしでモーションだけ出る
+				const bool hasData = std::find(m_savedMoves.begin(), m_savedMoves.end(), cur) != m_savedMoves.end();
+				char label[192];
+				if (cur.empty()) snprintf(label, sizeof(label), "（なし）##slot %d %d", row, b);
+				else snprintf(label, sizeof(label), "%s%s##slot %d %d", cur.c_str(), hasData ? "" : "\n（技データなし）", row, b);
+				const bool target = (m_assignCrouch == row && m_assignButton == b);
+				if (ImGui::Selectable(label, target)) { m_assignCrouch = row; m_assignButton = b; }
+			}
+		}
+		ImGui::EndTable();
+	}
+
+	char btn[256];
+	snprintf(btn, sizeof(btn), "「%s」を %s %s に割り当てて保存##assign save",
+		name.c_str(), ButtonConfig::RowName(m_assignCrouch != 0), ButtonConfig::ButtonName(m_assignButton));
+	ImGui::BeginDisabled(name.empty());
+	if (ImGui::Button(btn))
+	{
+		if (!saved)
+		{
+			// 対戦は MoveLibrary/<技名>.json を読むので、ファイルの無い技は割り当てても判定が出ない
+			m_buttonStatus = "「" + name + "」はまだ保存されていません。先に上の「保存」を押してください";
+		}
+		else
+		{
+			ButtonConfig::Slot(m_buttons, m_assignCrouch != 0, m_assignButton) = name;
+			std::string err;
+			if (ButtonConfig::Save(m_buttons, &err))
+			{
+				m_buttonRevision = ButtonConfig::Revision();	// 自分で保存した分は読み直さなくてよい
+				m_buttonStatus = std::string("割り当てて保存しました: ") + ButtonConfig::RowName(m_assignCrouch != 0) + " "
+					+ ButtonConfig::ButtonName(m_assignButton) + " = " + name;
+			}
+			else m_buttonStatus = "保存できません: " + err;
+		}
+	}
+	ImGui::EndDisabled();
+	if (!saved && !name.empty())
+		ImGui::TextDisabled("※ 割り当てられるのは保存済みの技だけです（対戦は保存したファイルの内容を使います）");
+	if (!m_buttonStatus.empty()) ImGui::TextWrapped("%s", m_buttonStatus.c_str());
 }
 
 // この技にひもづけるカメラワーク（段階2：値の設定だけ。タイムラインとの同期は段階3）
@@ -1105,7 +1208,10 @@ void MotionScene::drawTimelineUI()
 
 	// フレームデータ
 	if (hasData)
+	{
 		ImGui::Text("発生 %dF   持続 %dF   硬直 %dF   全体 %dF", startup, active, recovery, total);
+		drawAdvantageUI(startup, lastActive);
+	}
 	else
 		ImGui::TextDisabled("攻撃判定がありません（全体 %dF）", total);
 
@@ -1261,13 +1367,29 @@ void MotionScene::drawHitboxUI()
 		}
 		ImGui::EndCombo();
 	}
-	// 1F ずつ作った判定は数が多いので、選んでいる判定のやられを、この技の判定すべてにまとめて設定できるようにする
+	// 相手が動けない F 数（ヒット硬直・ガード硬直）。0 ならやられ・ガードのモーションの長さ（今までどおり）
+	int stun[2] = { h.hitstun, h.blockstun };
+	const bool stunChanged = ImGui::DragInt2("ヒット硬直, ガード硬直##hb stun", stun, 0.1f, 0, 180, "%dF");
+	if (ImGui::IsItemActivated()) pushUndo();
+	if (stunChanged)
+	{
+		m_move.hitboxes[m_selHitbox].hitstun   = std::max(stun[0], 0);
+		m_move.hitboxes[m_selHitbox].blockstun = std::max(stun[1], 0);
+	}
+	ImGui::TextDisabled("0F ＝ やられ・ガードのモーションの長さ。浮くやられは常に起き上がりまで");
+
+	// 1F ずつ作った判定は数が多いので、選んでいる判定のやられと硬直を、この技の判定すべてにまとめて設定できるようにする
 	ImGui::BeginDisabled(m_move.hitboxes.size() < 2);
-	if (ImGui::Button("この技の判定すべてに同じやられを設定##hb react all"))
+	if (ImGui::Button("この技の判定すべてに同じやられ・硬直を設定##hb react all"))
 	{
 		pushUndo();
-		const std::string motion = m_move.hitboxes[m_selHitbox].hitMotion;
-		for (HitboxKey& k : m_move.hitboxes) k.hitMotion = motion;
+		const HitboxKey src = m_move.hitboxes[m_selHitbox];
+		for (HitboxKey& k : m_move.hitboxes)
+		{
+			k.hitMotion = src.hitMotion;
+			k.hitstun   = src.hitstun;
+			k.blockstun = src.blockstun;
+		}
 	}
 	ImGui::EndDisabled();
 	// 触り始めに控えを取るので、Ctrl+Z で数値の変更も戻せる
@@ -1287,6 +1409,51 @@ void MotionScene::drawHitboxUI()
 		m_move.hitboxes[m_selHitbox].w = std::max(size[0], 1.0f);
 		m_move.hitboxes[m_selHitbox].h = std::max(size[1], 1.0f);
 	}
+}
+
+const HitboxKey* MotionScene::hitboxAt(int frame) const
+{
+	for (const HitboxKey& h : m_move.hitboxes)
+		if (frame >= h.begin && frame <= h.end) return &h;
+	return nullptr;
+}
+
+// 有利フレーム ＝ 相手が動けない F − 自分が動けるようになるまでの残り F（＋なら自分が先に動ける）。
+// 相手が動けない F は、当てた F の判定の硬直。0 なら受ける側の既定のやられ・ガードのモーションの長さ
+void MotionScene::drawAdvantageUI(int firstActive, int lastActive)
+{
+	const HitboxKey* first = hitboxAt(firstActive);
+	const HitboxKey* last  = hitboxAt(lastActive);
+	if (!first || !last) return;
+
+	const MotionSet defaults;	// 受ける側の既定のやられ・ガード（対戦画面のキャラと同じ名前）
+	const auto signedText = [](int v) {
+		if (v == 0) return std::string("±0");	// 五分（どちらも同時に動ける）
+		char b[16]; snprintf(b, sizeof(b), "%+d", v); return std::string(b);
+	};
+
+	// ガード：指定が無ければ、立ちは Stand Guard Hit、しゃがみは Crouch Guard Hit ＋ Crouch Guard End の長さ
+	const auto guardText = [&](const HitboxKey& h, int frame) -> std::string {
+		if (h.blockstun > 0) return signedText(m_move.Advantage(frame, h.blockstun, m_keysPerSec));
+		const int st = motionFrames(defaults.standGuardHit);
+		const int c1 = motionFrames(defaults.guardHit);
+		const int c2 = motionFrames(defaults.guardEnd);
+		return "立ち " + (st > 0 ? signedText(m_move.Advantage(frame, st, m_keysPerSec)) : std::string("?"))
+		     + " / しゃがみ " + ((c1 > 0 && c2 > 0) ? signedText(m_move.Advantage(frame, c1 + c2, m_keysPerSec)) : std::string("?"));
+	};
+	// ヒット：浮くやられは起き上がりまで動けないので「ダウン」。それ以外は硬直（指定が無ければやられモーションの長さ）
+	const auto hitText = [&](const HitboxKey& h, int frame) -> std::string {
+		const std::string& motion = h.hitMotion.empty() ? defaults.hitStand : h.hitMotion;
+		if (const aiAnimation* a = findMotion(motion); a && Character::MakeAirProfile(a).air) return "ダウン（浮き）";
+		const int stun = (h.hitstun > 0) ? h.hitstun : motionFrames(motion);
+		return (stun > 0) ? signedText(m_move.Advantage(frame, stun, m_keysPerSec)) : std::string("?");
+	};
+
+	ImGui::Text("ガード時 %s    ヒット時 %s", guardText(*first, firstActive).c_str(), hitText(*first, firstActive).c_str());
+	if (lastActive != firstActive)
+		ImGui::TextDisabled("持続の最後（%dF）で当てたとき：ガード時 %s    ヒット時 %s",
+			lastActive, guardText(*last, lastActive).c_str(), hitText(*last, lastActive).c_str());
+	ImGui::TextDisabled("（持続の最初の F で当てたとき。硬直 0F の判定はモーションの長さで計算）");
 }
 
 void MotionScene::drawViewUI()

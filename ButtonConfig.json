@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "stand": [
+    "立ち弱パンチ",
+    "Stand Heavy Punch",
+    "立ち弱ｋ",
+    "Stand Heavy Kick",
+    "飛び蹴り必殺技"
+  ],
+  "crouch": [
+    "しゃがみ弱パンチ",
+    "しゃがみ強p",
+    "Crouch Light Kick",
+    "Crouch Heavy Kick",
+    ""
+  ]
+}

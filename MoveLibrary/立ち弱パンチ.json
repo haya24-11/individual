@@ -4,16 +4,16 @@
   "motion": "Stand Jab",
   "clipBegin": 0,
   "clipEnd": 8,
-  "speed": 1,
+  "speed": 1.47000003,
   "hitboxes": [
     {
-      "begin": 5,
-      "end": 8,
+      "begin": 4,
+      "end": 5,
       "bone": "mixamorig:LeftHand",
-      "offX": 8,
+      "offX": 0,
       "offY": 0,
-      "w": 24,
-      "h": 20
+      "w": 40,
+      "h": 40
     }
   ],
   "pose": []

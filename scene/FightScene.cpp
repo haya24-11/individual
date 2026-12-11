@@ -25,12 +25,12 @@
 #include	"../CameraLibrary.h"
 #include	"../system/scenemanager.h"
 #include	"Hurtbox.h"
-#include	"../Json.h"
+#include	"ButtonConfig.h"
 
 namespace {
 
-	// 上・下・左・右 ／ 弱P(U)・強P(I)・弱K(J)・強K(K)
-	const KeyBinding kP1Keys{ DIK_W, DIK_S, DIK_A, DIK_D, DIK_U, DIK_I, DIK_J, DIK_K };
+	// 上・下・左・右 ／ 弱P(U)・強P(I)・弱K(J)・強K(K)・必殺技(O)
+	const KeyBinding kP1Keys{ DIK_W, DIK_S, DIK_A, DIK_D, DIK_U, DIK_I, DIK_J, DIK_K, DIK_O };
 
 	struct Load3DInfo {
 		std::string filename;
@@ -369,10 +369,11 @@ void FightScene::drawMainToolsUI()
 		{
 			{
 				const uint8_t b = m_p1Input.At().buttons;
-				ImGui::Text("P1 入力: 方向 %d  弱P %s  強P %s  弱K %s  強K %s",
+				ImGui::Text("P1 入力: 方向 %d  弱P %s  強P %s  弱K %s  強K %s  必殺 %s",
 					m_p1Input.Dir(m_p1.Facing()),
 					(b & BtnLP) ? "押" : "-", (b & BtnHP) ? "押" : "-",
-					(b & BtnLK) ? "押" : "-", (b & BtnHK) ? "押" : "-");
+					(b & BtnLK) ? "押" : "-", (b & BtnHK) ? "押" : "-",
+					(b & BtnSP) ? "押" : "-");
 			}
 			ImGui::Text("66: %s   44: %s", m_dbgStepFwd > 0 ? "成立" : "-", m_dbgStepBack > 0 ? "成立" : "-");
 			ImGui::Text("P1 状態: %s", Character::StateName(m_p1.State()));
@@ -484,6 +485,8 @@ void FightScene::update(uint64_t deltatime)
 {
 	// マイクロ秒 → 秒
 	float dt = deltatime / 1'000'000.0f;
+
+	syncSavedData();	// モーション編集で保存した技・ボタンの割り当てを読み直す
 
 	CDirectInput& in = CDirectInput::GetInstance();
 
@@ -822,6 +825,8 @@ void FightScene::init()
 	// ボタンの技：保存した割り当てがあれば使う（無ければ MotionSet の初期値のまま）
 	m_moveFiles = MoveLibrary::List();
 	loadButtonConfig();
+	m_moveRevision   = MoveLibrary::Revision();	// ここまでに読んだ分（この後の保存は syncSavedData が拾う）
+	m_buttonRevision = ButtonConfig::Revision();
 
 	// 板ポリ（床タイルの地面）を生成：大きめサイズ＋UVを繰り返してタイリング
 	const float tile = 10.0f;	// タイルを10×10回繰り返す
@@ -901,16 +906,19 @@ void FightScene::resolveHits()
 	// 反映する前に、当てた技の名前と F を覚えておく（TakeHit でモーションが変わるため）
 	const auto record = [&](const char* who, const Character& atk, const HitboxKey& h, bool guarded) {
 		if (guarded) ++m_guardCount; else ++m_hitCount;
+		const int stun = guarded ? h.blockstun : h.hitstun;	// 0 ＝ モーションの長さ
 		m_lastHit = std::string(who) + "  " + atk.CurrentMove() + "  " + std::to_string(atk.Frame()) + "F  → "
-		          + (guarded ? std::string("ガード") : h.hitMotion.empty() ? std::string("立ちやられ") : h.hitMotion);
+		          + (guarded ? std::string("ガード") : h.hitMotion.empty() ? std::string("立ちやられ") : h.hitMotion)
+		          + (stun > 0 ? "（硬直 " + std::to_string(stun) + "F）" : std::string());
 	};
 	if (p1Hit) record("P1 → P2", m_p1, *p1Hit, p2Guards);
 	if (p2Hit) record("P2 → P1", m_p2, *p2Hit, p1Guards);
 
 	// ガードされても、その技はもう当たったことにする（1技1回）。
 	// やられモーションは、当てた判定が決めたもの（空なら受けた側の既定の立ちやられ）
-	if (p1Hit) { m_p1.MarkHit(); if (p2Guards) m_p2.Guard(); else m_p2.TakeHit(p1Hit->hitMotion); }
-	if (p2Hit) { m_p2.MarkHit(); if (p1Guards) m_p1.Guard(); else m_p1.TakeHit(p2Hit->hitMotion); }
+	// 相手が動けない F 数も判定が決める（0 ならやられ・ガードのモーションの長さ）
+	if (p1Hit) { m_p1.MarkHit(); if (p2Guards) m_p2.Guard(p1Hit->blockstun); else m_p2.TakeHit(p1Hit->hitMotion, p1Hit->hitstun); }
+	if (p2Hit) { m_p2.MarkHit(); if (p1Guards) m_p1.Guard(p2Hit->blockstun); else m_p1.TakeHit(p2Hit->hitMotion, p2Hit->hitstun); }
 }
 
 // atk の攻撃判定のどれかが、def のやられ判定のどれかに重なっているか。
@@ -1103,10 +1111,10 @@ void FightScene::drawMotionUI()
 	ImGui::SameLine();
 	if (ImGui::Button("構えへ戻す##back to idle")) m_p1.Play(m_p1.idleName, true);
 
-	// 技の割り当て：立ち/しゃがみ × 弱P・強P・弱K・強K の 8 枠から選んで、今のモーションを入れる
-	static const char* kSlotNames[] = {
-		"立ち 弱P (U)", "立ち 強P (I)", "立ち 弱K (J)", "立ち 強K (K)",
-		"しゃがみ 弱P (2+U)", "しゃがみ 強P (2+I)", "しゃがみ 弱K (2+J)", "しゃがみ 強K (2+K)" };
+	// 技の割り当て：立ち/しゃがみ × 弱P・強P・弱K・強K・必殺技 の 10 枠から選んで、今のモーションを入れる
+	static const char* kSlotNames[AtkCount * 2] = {
+		"立ち 弱P (U)", "立ち 強P (I)", "立ち 弱K (J)", "立ち 強K (K)", "立ち 必殺技 (O)",
+		"しゃがみ 弱P (2+U)", "しゃがみ 強P (2+I)", "しゃがみ 弱K (2+J)", "しゃがみ 強K (2+K)", "しゃがみ 必殺技 (2+O)" };
 	ImGui::SetNextItemWidth(170.0f);
 	ImGui::Combo("##attack slot", &m_attackSlot, kSlotNames, IM_ARRAYSIZE(kSlotNames));
 	ImGui::SameLine();
@@ -1142,7 +1150,7 @@ void FightScene::drawMotionUI()
 	ImGui::Text("プレイヤー1 の位置: (%.0f, %.0f, %.0f)", m_p1.pos.x, m_p1.pos.y, m_p1.pos.z);
 
 	ImGui::Text("構え: %s", m_p1.idleName.c_str());
-	static const char* kBtnNames[AtkCount] = { "弱P", "強P", "弱K", "強K" };
+	static const char* kBtnNames[AtkCount] = { "弱P", "強P", "弱K", "強K", "必殺技" };
 	for (int i = 0; i < AtkCount; ++i)
 		ImGui::Text("%s: 立ち %s / しゃがみ %s", kBtnNames[i],
 			m_p1.motions.standAttack[i].c_str(), m_p1.motions.crouchAttack[i].c_str());
@@ -1152,57 +1160,36 @@ void FightScene::drawMotionUI()
 }
 
 // ---------------- ボタンの技（ButtonConfig.json）----------------
-namespace
-{
-	const char* kButtonConfigFile = "ButtonConfig.json";
-}
 
 // 保存した割り当てを P1・P2 に入れる。ファイルが無い・読めないときは何も変えない
 bool FightScene::loadButtonConfig(std::string* error)
 {
-	std::ifstream ifs(kButtonConfigFile, std::ios::binary);
-	if (!ifs) { if (error) *error = "ButtonConfig.json がありません（初期値のまま）"; return false; }
-
-	const std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-	JsonValue root;
-	std::string perr;
-	if (!JsonValue::Parse(text, root, &perr)) { if (error) *error = "JSONとして読めません: " + perr; return false; }
-
-	// "stand" / "crouch" は 弱P・強P・弱K・強K の順の配列。空や足りない所は今のまま
-	const auto apply = [&](const JsonValue& arr, bool crouch) {
-		for (size_t i = 0; i < arr.Size() && i < (size_t)AtkCount; ++i)
-		{
-			const std::string name = arr.At(i).AsString("");
-			if (name.empty()) continue;
-			for (Character* c : { &m_p1, &m_p2 })
-				(crouch ? c->motions.crouchAttack : c->motions.standAttack)[i] = name;
-		}
-	};
-	apply(root["stand"],  false);
-	apply(root["crouch"], true);
+	if (!ButtonConfig::Load(m_p1.motions, error)) return false;
+	ButtonConfig::CopyMoves(m_p1.motions, m_p2.motions);	// P2 も同じ割り当て
 	return true;
 }
 
 bool FightScene::saveButtonConfig(std::string* error) const
 {
-	JsonValue stand  = JsonValue::MakeArray();
-	JsonValue crouch = JsonValue::MakeArray();
-	for (int i = 0; i < AtkCount; ++i)
-	{
-		stand.Push(JsonValue(m_p1.motions.standAttack[i]));
-		crouch.Push(JsonValue(m_p1.motions.crouchAttack[i]));
-	}
-	JsonValue root = JsonValue::MakeObject();
-	root.Set("version", JsonValue(1));
-	root.Set("stand",  stand);		// 弱P・強P・弱K・強K の順
-	root.Set("crouch", crouch);
+	return ButtonConfig::Save(m_p1.motions, error);
+}
 
-	std::ofstream ofs(kButtonConfigFile, std::ios::binary);
-	if (!ofs) { if (error) *error = "ファイルを開けません"; return false; }
-	const std::string text = root.Dump(2);
-	ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
-	if (!ofs) { if (error) *error = "書き込みに失敗しました"; return false; }
-	return true;
+void FightScene::syncSavedData()
+{
+	// 技データ：一覧を取り直し、キャラが覚えている技データを捨てる（次に出したときに読み直す）
+	if (m_moveRevision != MoveLibrary::Revision())
+	{
+		m_moveRevision = MoveLibrary::Revision();
+		m_moveFiles = MoveLibrary::List();
+		m_p1.ReloadMoves();
+		m_p2.ReloadMoves();
+	}
+	// ボタンの割り当て
+	if (m_buttonRevision != ButtonConfig::Revision())
+	{
+		m_buttonRevision = ButtonConfig::Revision();
+		loadButtonConfig();
+	}
 }
 
 // 立ち/しゃがみ × 4 ボタンに、MoveLibrary の技を選んで入れる。P1・P2 に同じものを入れる
@@ -1211,27 +1198,30 @@ void FightScene::drawButtonMovesUI()
 	ImGui::SeparatorText("ボタンの技###Button moves");
 	ImGui::TextDisabled("モーション編集で保存した技（MoveLibrary）をボタンに割り当てます（P1・P2 共通）");
 
-	static const char* kRowNames[2] = { "立ち", "しゃがみ" };
-	static const char* kBtnNames[AtkCount] = { "弱P (U)", "強P (I)", "弱K (J)", "強K (K)" };
 	for (int row = 0; row < 2; ++row)
 	{
+		const bool crouch = (row == 1);
 		for (int b = 0; b < AtkCount; ++b)
 		{
-			const std::string cur = (row == 0) ? m_p1.motions.standAttack[b] : m_p1.motions.crouchAttack[b];
+			const std::string cur = ButtonConfig::Slot(m_p1.motions, crouch, b);
 			// 技データが無い名前は、同じ名前のモーションをそのまま出す（判定なし）
 			const bool hasData = std::find(m_moveFiles.begin(), m_moveFiles.end(), cur) != m_moveFiles.end();
-			const std::string preview = hasData ? cur : cur + "  （技データなし）";
+			const std::string preview = cur.empty() ? "（なし）" : hasData ? cur : cur + "  （技データなし）";
 
 			char label[64];
-			snprintf(label, sizeof(label), "%s %s##button move %d %d", kRowNames[row], kBtnNames[b], row, b);
+			snprintf(label, sizeof(label), "%s %s##button move %d %d", ButtonConfig::RowName(crouch), ButtonConfig::ButtonName(b), row, b);
 			ImGui::SetNextItemWidth(230.0f);
 			if (ImGui::BeginCombo(label, preview.c_str()))
 			{
+				// 割り当てを外す（押しても何も出ない）
+				if (ImGui::Selectable("（なし）##no move", cur.empty()))
+					for (Character* c : { &m_p1, &m_p2 })
+						ButtonConfig::Slot(c->motions, crouch, b).clear();
 				for (const std::string& name : m_moveFiles)
 				{
 					if (!ImGui::Selectable(name.c_str(), name == cur)) continue;
 					for (Character* c : { &m_p1, &m_p2 })
-						((row == 0) ? c->motions.standAttack : c->motions.crouchAttack)[b] = name;
+						ButtonConfig::Slot(c->motions, crouch, b) = name;
 				}
 				if (m_moveFiles.empty()) ImGui::TextDisabled("MoveLibrary に技がありません");
 				ImGui::EndCombo();

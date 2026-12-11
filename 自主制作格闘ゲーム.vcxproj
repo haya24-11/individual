@@ -161,6 +161,7 @@
     <ClInclude Include="scene\MoveCameraTrack.h" />
     <ClInclude Include="scene\MoveCameraDirector.h" />
     <ClInclude Include="scene\MoveData.h" />
+    <ClInclude Include="scene\ButtonConfig.h" />
     <ClInclude Include="scene\Hurtbox.h" />
     <ClInclude Include="scene\FightScene.h" />
     <ClInclude Include="scene\FreeFlyCamera.h" />
@@ -248,6 +249,7 @@
     <ClCompile Include="scene\MoveCameraTrack.cpp" />
     <ClCompile Include="scene\MoveCameraDirector.cpp" />
     <ClCompile Include="scene\MoveData.cpp" />
+    <ClCompile Include="scene\ButtonConfig.cpp" />
     <ClCompile Include="scene\Hurtbox.cpp" />
     <ClCompile Include="scene\FightScene.cpp" />
     <ClCompile Include="scene\FreeFlyCamera.cpp" />
@@ -304,6 +306,7 @@
     </FxCompile>
     <FxCompile Include="shader\dof.hlsl">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
     </FxCompile>
     <FxCompile Include="shader\GeometryShader.hlsl">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>

@@ -59,6 +59,10 @@ private:
 	void scanMotionFolder();
 	bool selectMotion(const std::string& name, bool resetClip);
 	static int countKeys(const aiAnimation* a);
+	// 名前のモーションを読み込んで返す（一覧に無ければ nullptr）。やられ・ガードの長さを調べるのに使う
+	const aiAnimation* findMotion(const std::string& name);
+	// 受けた側がそのモーションを最後まで再生する F 数（対戦画面と同じ数え方）。見つからなければ -1
+	int motionFrames(const std::string& name);
 
 	// ---- 技データと再生 ----
 	MoveData m_move;
@@ -198,10 +202,21 @@ private:
 	void drawToolsUI();
 	void drawFileUI();
 	void drawMoveCameraUI();		// この技のカメラワーク（テイク・開始F など）
+
+	// ボタンに割り当て：今開いている技を、対戦のボタン（立ち/しゃがみ × 弱P・強P・弱K・強K）に入れて ButtonConfig.json に保存する
+	MotionSet   m_buttons;				// 今の割り当て（技名の表だけ使う）
+	int         m_buttonRevision = -1;	// 最後に読んだときの ButtonConfig::Revision()。-1 は「まだ読んでいない」
+	int         m_assignCrouch = 0;		// 割り当て先 0＝立ち / 1＝しゃがみ
+	int         m_assignButton = 0;		// 割り当て先のボタン（AttackButton）
+	std::string m_buttonStatus;			// 割り当ての結果
+	void drawButtonAssignUI();
 	void drawSourceUI();
 	void drawTransportUI();
 	void drawTimelineUI();
 	void drawHitboxUI();
+	// 有利フレーム（ガード時・ヒット時）を表示する。firstActive / lastActive は持続の最初と最後の F
+	void drawAdvantageUI(int firstActive, int lastActive);
+	const HitboxKey* hitboxAt(int frame) const;	// その F に出ている最初の攻撃判定（無ければ nullptr）
 	void drawViewUI();
 };
 

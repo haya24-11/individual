@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "飛び蹴り必殺技",
+  "motion": "Flying Kick",
+  "clipBegin": 0,
+  "clipEnd": 25,
+  "speed": 1.25999999,
+  "hitboxes": [
+    {
+      "begin": 18,
+      "end": 22,
+      "bone": "mixamorig:LeftFoot",
+      "offX": 0,
+      "offY": 0,
+      "w": 40,
+      "h": 40,
+      "hitMotion": "Hit Launch"
+    }
+  ],
+  "pose": []
+}

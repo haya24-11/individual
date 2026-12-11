@@ -27,9 +27,18 @@ namespace
 
 int MoveData::TotalFrames(float keysPerSec) const
 {
-	// 先頭のキーが 1F、最後のキーが最終フレームになるように数える
-	const int span = std::max(clipEnd - clipBegin, 0);
-	return (int)std::lround(span / KeysPerFrame(keysPerSec, speed)) + 1;
+	// 先頭のキーが 1F。最後のキーを表示し終わる F までを数える（対戦画面と同じ）
+	return PlayFrames(std::max(clipEnd - clipBegin, 0), keysPerSec, speed);
+}
+
+int MoveData::PlayFrames(int span, float keysPerSec, float speed)
+{
+	// Character::Update は「(int)(F × 1F のキー数) が span を超えた F」で1回再生を終える。それと同じ式で数える
+	// （等速なら 1キー = 2F なので、最後のキーも 2F 表示されて 全体 = キー数 × 2）
+	const float keysPerFrame = KeysPerFrame(keysPerSec, speed);
+	int f = 1;
+	while ((int)(f * keysPerFrame) <= span) ++f;
+	return f;
 }
 
 int MoveData::KeyAtFrame(int frame, float keysPerSec) const
@@ -145,6 +154,8 @@ JsonValue MoveData::ToJson() const
 		o.Set("w",     JsonValue(h.w));
 		o.Set("h",     JsonValue(h.h));
 		if (!h.hitMotion.empty()) o.Set("hitMotion", JsonValue(h.hitMotion));	// 既定（空）のときは書かない
+		if (h.hitstun   > 0) o.Set("hitstun",   JsonValue(h.hitstun));		// 既定（0＝モーションの長さ）のときは書かない
+		if (h.blockstun > 0) o.Set("blockstun", JsonValue(h.blockstun));
 		arr.Push(o);
 	}
 	root.Set("hitboxes", arr);
@@ -211,6 +222,8 @@ bool MoveData::FromJson(const JsonValue& v)
 		h.w     = o["w"].AsFloat(h.w);
 		h.h     = o["h"].AsFloat(h.h);
 		h.hitMotion = o["hitMotion"].AsString(h.hitMotion);	// 無いファイル＝既定の立ちやられ
+		h.hitstun   = std::max((int)o["hitstun"].AsNumber(h.hitstun), 0);		// 無いファイル＝モーションの長さ
+		h.blockstun = std::max((int)o["blockstun"].AsNumber(h.blockstun), 0);
 		hitboxes.push_back(h);
 	}
 
@@ -253,6 +266,16 @@ bool MoveData::FromJson(const JsonValue& v)
 
 // ---------------------------------------------------------------- MoveLibrary
 
+namespace
+{
+	int s_moveRevision = 0;		// Save・Remove に成功した回数（MoveLibrary::Revision）
+}
+
+int MoveLibrary::Revision()
+{
+	return s_moveRevision;
+}
+
 std::vector<std::string> MoveLibrary::List()
 {
 	std::vector<std::string> out;
@@ -291,6 +314,7 @@ bool MoveLibrary::Save(const MoveData& move, std::string* error)
 		if (error) *error = e.what();
 		return false;
 	}
+	++s_moveRevision;
 	return true;
 }
 
@@ -326,7 +350,9 @@ bool MoveLibrary::Remove(const std::string& name)
 	try
 	{
 		std::error_code ec;
-		return fs::remove(FilePath(name), ec);
+		const bool removed = fs::remove(FilePath(name), ec);
+		if (removed) ++s_moveRevision;
+		return removed;
 	}
 	catch (const std::exception&)
 	{

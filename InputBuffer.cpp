@@ -55,5 +55,6 @@ InputFrame ReadKeyboard(const KeyBinding& keys)
 	if (in.CheckKeyBuffer(keys.hp)) f.buttons |= BtnHP;
 	if (in.CheckKeyBuffer(keys.lk)) f.buttons |= BtnLK;
 	if (in.CheckKeyBuffer(keys.hk)) f.buttons |= BtnHK;
+	if (in.CheckKeyBuffer(keys.sp)) f.buttons |= BtnSP;
 	return f;
 }

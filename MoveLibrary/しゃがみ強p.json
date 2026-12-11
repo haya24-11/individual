@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "しゃがみ強p",
+  "motion": "Crouch Heavy Punch",
+  "clipBegin": 0,
+  "clipEnd": 13,
+  "speed": 1,
+  "hitboxes": [
+    {
+      "begin": 11,
+      "end": 15,
+      "bone": "mixamorig:RightHand",
+      "offX": 8.36838531,
+      "offY": 7.43577576,
+      "w": 46.2282944,
+      "h": 54.8715515
+    }
+  ],
+  "pose": []
+}
